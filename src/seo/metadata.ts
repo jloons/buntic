@@ -3,7 +3,14 @@ import type { ResolvedConfig, PageSeo, SeoImageConfig } from "../types.ts";
 import { ImageProcessor, type ProcessedVariant } from "../assets/image-processor.ts";
 import { StorageManager } from "../storage/loader.ts";
 import type { EmittedAsset } from "../assets/photo-tag.ts";
-import { escapeHtml, injectIntoHead, parseHtmlAttributes } from "../utils/html.ts";
+import {
+  attrsToRecord,
+  parseHtmlAst,
+  serializeHtmlAst,
+  type ElementNode,
+  type TemplateNode,
+} from "../template/html-ast.ts";
+import { escapeHtml, injectIntoHead } from "../utils/html.ts";
 import { getErrorMessage, logWarn } from "../utils/logger.ts";
 import { resolveLocalAssetPath } from "../utils/paths.ts";
 
@@ -35,15 +42,34 @@ export class SeoMetadataEngine {
   }
 
   public parseSeoTag(html: string): { seo: PageSeo | null; cleanHtml: string } {
-    const seoRegex = /<seo\b([^>]*?)(?:\/>|>[\s\S]*?<\/seo>|>)/i;
-    const match = seoRegex.exec(html);
+    const ast = parseHtmlAst(html);
+    let foundNode: ElementNode | null = null;
 
-    if (!match) {
+    const stripFirstSeo = (nodes: TemplateNode[]): TemplateNode[] => {
+      const out: TemplateNode[] = [];
+      for (const node of nodes) {
+        if (!foundNode && node.type === "element" && node.tagLower === "seo") {
+          foundNode = node;
+          if (node.unclosed && node.children.length > 0) {
+            out.push(...node.children);
+          }
+          continue;
+        }
+        if (node.type === "element" && node.children.length > 0) {
+          node.children = stripFirstSeo(node.children);
+        }
+        out.push(node);
+      }
+      return out;
+    };
+
+    const cleanedAst = stripFirstSeo(ast);
+    if (!foundNode) {
       return { seo: null, cleanHtml: html };
     }
 
-    const attrs = parseHtmlAttributes(match[1], "");
-    const cleanHtml = html.replace(match[0], () => "");
+    const attrs = attrsToRecord(foundNode, "");
+    const cleanHtml = serializeHtmlAst(cleanedAst);
 
     let imageConfig: string | SeoImageConfig | undefined = attrs.image;
     if (attrs["image-key"] || attrs.key) {

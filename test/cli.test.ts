@@ -179,4 +179,64 @@ describe("CLI", () => {
     expect(badTpl.exitCode).toBe(1);
     expect(badTplErr).toContain("Unknown template");
   });
+
+  test("update refreshes .agents/skills/buntic and .buntic/types, cleans stale files, preserves custom skills, and works from subdirs", async () => {
+    const parent = makeTempDir();
+    const projectDir = join(parent, "my-existing-site");
+
+    // Initialize project without skills first
+    const initProc = Bun.spawn(["bun", cliPath, "init", projectDir, "--no-skills"], {
+      cwd: parent,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    await initProc.exited;
+    expect(initProc.exitCode).toBe(0);
+    expect(existsSync(join(projectDir, ".agents/skills/buntic/SKILL.md"))).toBe(false);
+
+    // Create a custom user skill and a stale file inside .agents/skills/buntic
+    const { mkdirSync, readFileSync } = await import("node:fs");
+    mkdirSync(join(projectDir, ".agents/skills/custom-skill"), { recursive: true });
+    writeFileSync(join(projectDir, ".agents/skills/custom-skill/SKILL.md"), "# Custom Skill\n", "utf8");
+    mkdirSync(join(projectDir, ".agents/skills/buntic"), { recursive: true });
+    writeFileSync(join(projectDir, ".agents/skills/buntic/OLD_FILE.md"), "stale", "utf8");
+    rmSync(join(projectDir, ".buntic/types"), { recursive: true, force: true });
+
+    // Run `buntic update` from a nested subdirectory (upward discovery)
+    const updateProc = Bun.spawn(["bun", cliPath, "update"], {
+      cwd: join(projectDir, "src/pages"),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const updateOut = await new Response(updateProc.stdout).text();
+    const updateErr = await new Response(updateProc.stderr).text();
+    await updateProc.exited;
+
+    expect(updateErr).toBe("");
+    expect(updateProc.exitCode).toBe(0);
+    expect(updateOut).toContain("Updated Buntic agent skill");
+    expect(updateOut).toContain("Synchronized TypeScript definitions");
+
+    // Official skill updated, stale file removed, custom skill untouched, types restored
+    expect(existsSync(join(projectDir, ".agents/skills/buntic/SKILL.md"))).toBe(true);
+    expect(existsSync(join(projectDir, ".agents/skills/buntic/OLD_FILE.md"))).toBe(false);
+    expect(readFileSync(join(projectDir, ".agents/skills/custom-skill/SKILL.md"), "utf8")).toBe(
+      "# Custom Skill\n"
+    );
+    expect(existsSync(join(projectDir, ".buntic/types/index.d.ts"))).toBe(true);
+
+    // Run `buntic update --no-skills` updates types only without touching skills
+    rmSync(join(projectDir, ".agents/skills/buntic"), { recursive: true, force: true });
+    rmSync(join(projectDir, ".buntic/types"), { recursive: true, force: true });
+
+    const typesOnlyProc = Bun.spawn(["bun", cliPath, "update", projectDir, "--no-skills"], {
+      cwd: parent,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    await typesOnlyProc.exited;
+    expect(typesOnlyProc.exitCode).toBe(0);
+    expect(existsSync(join(projectDir, ".agents/skills/buntic/SKILL.md"))).toBe(false);
+    expect(existsSync(join(projectDir, ".buntic/types/index.d.ts"))).toBe(true);
+  });
 });

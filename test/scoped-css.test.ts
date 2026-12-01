@@ -531,7 +531,7 @@ describe("Scoped CSS Processor", () => {
       expect(rendered).toContain("color: yellow;");
     });
 
-    test("does NOT apply sibling CSS and warns when component has multiple root elements", async () => {
+    test("throws BunticTemplateError when a component has multiple root elements", async () => {
       const engine = createMockEngine();
 
       const compPath = join(exampleRoot, "components/fragment-item.html");
@@ -559,26 +559,9 @@ describe("Scoped CSS Processor", () => {
         </html>
       `;
 
-      const warnings: string[] = [];
-      const originalWarn = console.warn;
-      console.warn = (...args: any[]) => {
-        warnings.push(args.join(" "));
-      };
-
-      try {
-        const rendered = await engine.renderPage(pageHtml, join(exampleRoot, "pages/test.html"));
-
-        // Verify warning was emitted
-        expect(warnings.some((w) => w.includes("fragment-item.html") && w.includes("does not have a single root element"))).toBe(true);
-
-        // Verify styles were NOT applied
-        expect(rendered).not.toContain("bs-");
-        expect(rendered).not.toContain("color: purple;");
-        expect(rendered).toContain("<h2>Heading</h2>");
-        expect(rendered).toContain("<p>Paragraph</p>");
-      } finally {
-        console.warn = originalWarn;
-      }
+      await expect(
+        engine.renderPage(pageHtml, join(exampleRoot, "pages/test.html"))
+      ).rejects.toThrow("must have a single root element");
     });
 
     test("prioritizes inline <style scoped> over sibling CSS through source order cascade", async () => {

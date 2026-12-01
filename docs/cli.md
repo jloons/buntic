@@ -42,6 +42,23 @@ buntic init mi-sitio --no-skills
 
 ---
 
+### `buntic update [directorio]`
+Actualiza los artefactos gestionados por Buntic en un proyecto ya existente (con *upward discovery* automático si omites `[directorio]`):
+- Reemplaza limpiamente la skill oficial en `.agents/skills/buntic/` con la versión instalada de Buntic (sin tocar otras skills personalizadas dentro de `.agents/skills/`).
+- Sincroniza las definiciones de tipos TypeScript en `.buntic/types/`.
+
+**Opciones:**
+- `--no-skills`: Actualiza únicamente `.buntic/types/` sin instalar ni modificar `.agents/skills/buntic/`.
+
+**Ejemplos:**
+```bash
+buntic update
+buntic update ./mi-sitio
+buntic update --no-skills
+```
+
+---
+
 ### `buntic dev [directorio]`
 Inicia un servidor de desarrollo local con Live-Reload nativo (WebSockets + File Watcher) y procesamiento de imágenes y metadatos SEO al vuelo.
 

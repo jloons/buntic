@@ -88,12 +88,12 @@ src/
 ```
 
 ### Regla del Elemento Raíz Único:
-* **Componentes (`components/*.html`):** Si el componente tiene un único elemento contenedor raíz (ej. `<article class="card">...</article>`), Buntic adjunta el CSS hermano como scoped a ese contenedor.
-* **Iconos SVG (`icons/*.svg`):** El elemento raíz `<svg>` recibe automáticamente el ámbito y las reglas scoped.
-* **Uso en Web Components con DSD:** Si un componente HTML o SVG con estilos scoped se utiliza dentro del template de un Web Component (ej. `tag-badge.html`), sus estilos compilados se inyectan dentro de `<template shadowrootmode="open">`, garantizando aislamiento y visualización correcta sin depender de estilos en `<head>`.
+* **Componentes (`components/*.html`):** Todo componente HTML debe tener un único elemento contenedor raíz (ej. `<article class="card">...</article>`). Buntic valida esta regla automáticamente, adjunta el CSS hermano como scoped a ese contenedor y fusiona clases/atributos (`class`, `style`, `id`, `role`, `data-*`, `aria-*`) pasados en `<component>`.
+* **Iconos SVG (`icons/*.svg`):** El elemento raíz único `<svg>` recibe automáticamente el ámbito, las reglas scoped y los atributos pasados.
+* **Uso en Web Components con DSD:** Si un componente HTML o SVG con estilos scoped se utiliza dentro del template de un Web Component (ej. `tag-badge.html`), sus estilos compilados se inyectan dentro de `<template shadowrootmode="open">`, garantizando aislamiento sin fugas al `<head>`. Además, si colocas `<style scoped>` directamente bajo `<template>` (explícito o implícito) en un Web Component, `&` se compila automáticamente a `:host` (`&.active` → `:host(.active)`, `&:hover` → `:host(:hover)`).
 * **Páginas con `<layout>` (`pages/*.html`):** `<layout src="...">...</layout>` actúa como raíz única; el CSS hermano (así como un `<style scoped>` en el primer nivel de `<layout>`) se inyecta en el `<slot>` por defecto y se vincula automáticamente al contenedor padre del layout (por ejemplo `<main class="bs-...">`).
 * **Páginas independientes con `<!doctype html>`:** Buntic omite el prólogo `<!doctype html>` y los comentarios HTML, detectando `<html>` como elemento raíz único y aplicando la clase `bs-...` a `<html>`.
-* **Múltiples Raíces (Fragmentos):** Si la plantilla contiene múltiples elementos en el nivel superior (ej. `<p>Uno</p><p>Dos</p>`), Buntic no puede inferir un único contenedor padre y emitirá una advertencia preventiva `⚠ [Buntic Warning]`.
+* **Múltiples Raíces (Fragmentos):** En **componentes** (`.html`, `.svg` o Web Component con `<template>` explícito), tener 0 o más de 1 elemento raíz lanza un **`BunticTemplateError`** con archivo y línea exacta. En **páginas** independientes con archivo `.css` hermano y múltiples raíces, Buntic emite una advertencia preventiva `⚠ [Buntic Warning]` sin aplicar el CSS hermano.
 * **Orden de cascada:** Si un mismo archivo tiene un `.css` hermano **y** un bloque `<style scoped>` inline, el CSS hermano se inserta primero y el bloque inline después, permitiendo que `<style scoped>` sobrescriba reglas del archivo hermano.
 
 ---

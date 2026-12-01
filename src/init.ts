@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readdirSync, cpSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, cpSync, rmSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { findProjectRoot } from "./config.ts";
 import { getPackageRoot, syncProjectTypes } from "./runtime.ts";
 
 export const AVAILABLE_TEMPLATES = ["blank", "simple"] as const;
@@ -17,6 +18,19 @@ export interface InitProjectResult {
   template: TemplateName;
   skillsDir: string | null;
   filesCopied: number;
+}
+
+export interface UpdateProjectOptions {
+  targetDir?: string;
+  includeSkills?: boolean;
+}
+
+export interface UpdateProjectResult {
+  targetDir: string;
+  skillsDir: string | null;
+  typesDir: string;
+  filesCopied: number;
+  version: string;
 }
 
 function copyTemplateDirectory(srcDir: string, destDir: string): number {
@@ -40,6 +54,15 @@ function copyTemplateDirectory(srcDir: string, destDir: string): number {
   }
 
   return count;
+}
+
+function readInstalledVersion(pkgRoot: string): string {
+  try {
+    const pkg = JSON.parse(readFileSync(join(pkgRoot, "package.json"), "utf8"));
+    return typeof pkg.version === "string" ? pkg.version : "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
 }
 
 export function initProject(options: InitProjectOptions = {}): InitProjectResult {
@@ -91,5 +114,45 @@ export function initProject(options: InitProjectOptions = {}): InitProjectResult
     template: templateName,
     skillsDir,
     filesCopied,
+  };
+}
+
+/**
+ * Updates Buntic-managed project artifacts in an existing Buntic project:
+ * - Refreshes the official agent skill in `.agents/skills/buntic/` (without touching
+ *   other custom skills in `.agents/skills/`) unless `includeSkills` is `false`.
+ * - Synchronizes ambient TypeScript definitions in `.buntic/types/`.
+ */
+export function updateProject(options: UpdateProjectOptions = {}): UpdateProjectResult {
+  const projectRoot = findProjectRoot(options.targetDir);
+  const includeSkills = options.includeSkills ?? true;
+  const pkgRoot = getPackageRoot();
+  const version = readInstalledVersion(pkgRoot);
+
+  let skillsDir: string | null = null;
+  let filesCopied = 0;
+
+  if (includeSkills) {
+    const srcSkillsDir = join(pkgRoot, "templates", "skills", "buntic");
+    if (!existsSync(srcSkillsDir)) {
+      throw new Error(`[Buntic] Bundled skills directory not found: "${srcSkillsDir}"`);
+    }
+
+    skillsDir = join(projectRoot, ".agents", "skills", "buntic");
+    if (existsSync(skillsDir)) {
+      rmSync(skillsDir, { recursive: true, force: true });
+    }
+    filesCopied = copyTemplateDirectory(srcSkillsDir, skillsDir);
+  }
+
+  syncProjectTypes(projectRoot);
+  const typesDir = join(projectRoot, ".buntic", "types");
+
+  return {
+    targetDir: projectRoot,
+    skillsDir,
+    typesDir,
+    filesCopied,
+    version,
   };
 }

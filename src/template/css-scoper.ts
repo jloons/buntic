@@ -54,6 +54,24 @@ function scopeSelectorList(selectorList: string, targetClass: string): string {
 function scopeSingleSelector(selector: string, targetClass: string): string {
   if (!selector) return "";
 
+  if (targetClass === ":host") {
+    if (selector.includes("&")) {
+      return selector.replace(/&([^\s>+~,(]*)/g, (_m, suffix: string) => {
+        if (!suffix) return ":host";
+        if (suffix.startsWith("::")) return `:host${suffix}`;
+        const pseudoElIdx = suffix.indexOf("::");
+        if (pseudoElIdx !== -1) {
+          const before = suffix.slice(0, pseudoElIdx);
+          const after = suffix.slice(pseudoElIdx);
+          return before ? `:host(${before})${after}` : `:host${after}`;
+        }
+        return `:host(${suffix})`;
+      });
+    }
+    // Inside Shadow DOM, plain selectors (e.g. `h3`, `.item`, `:host(.x)`) are already encapsulated
+    return selector;
+  }
+
   if (selector.includes("&") || selector.includes(":host")) {
     return selector
       .replace(/&/g, () => targetClass)

@@ -3,31 +3,69 @@ import type { ResolvedConfig } from "../types.ts";
 import { injectIntoHead } from "../utils/html.ts";
 import { logWarn } from "../utils/logger.ts";
 import type { CssDependencyGraph } from "./css-graph.ts";
-import { interpolateTemplate, resolveConditionals } from "./directives.ts";
+import {
+  getAttr,
+  hasAttr,
+  mergeRootAttributes,
+  parseHtmlAst,
+  serializeHtmlAst,
+  walkElements,
+  type ElementNode,
+  type HtmlAttribute,
+  type TemplateNode,
+} from "./html-ast.ts";
 import { extractScopedStyles, type ScopeRegistry } from "./scoped-css.ts";
+import { assertSingleRootNode } from "./svg-component.ts";
 import type { VirtualFileSystem } from "./vfs.ts";
 import { findTriadForScript, RESERVED_W3C_TAGS } from "./web-components.ts";
 
+const SHADOWROOT_TEMPLATE_ATTRS = new Set([
+  "shadowrootmode",
+  "shadowrootdelegatesfocus",
+  "shadowrootclonable",
+  "shadowrootserializable",
+]);
+
 /**
- * Checks whether an HTML string already contains a `<script>` tag pointing to `srcPath`.
+ * Checks whether an HTML string already contains a `<script>` tag pointing to `srcPath`,
+ * ignoring commented-out `<script>` tags via the unified AST.
  */
 export function hasScriptWithSrc(html: string, srcPath: string): boolean {
   const cleanSrc = srcPath.replace(/^\/+/, "");
-  const scriptRegex = /<script\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/gi;
-  let m: RegExpExecArray | null;
-  while ((m = scriptRegex.exec(html)) !== null) {
-    const existingSrc = m[1].replace(/^\/+/, "");
+  const ast = parseHtmlAst(html);
+  let found = false;
+
+  walkElements(ast, (el) => {
+    if (found || el.tagLower !== "script") return;
+    const src = getAttr(el, "src");
+    if (!src) return;
+    const existingSrc = src.replace(/^\/+/, "");
     if (existingSrc === cleanSrc || existingSrc.endsWith("/" + cleanSrc)) {
-      return true;
+      found = true;
     }
+  });
+
+  return found;
+}
+
+function hasExpandedDsdTemplate(el: ElementNode): boolean {
+  for (const child of el.children) {
+    if (child.type === "text" && child.value.trim() === "") continue;
+    if (child.type === "comment") continue;
+    return (
+      child.type === "element" &&
+      child.tagLower === "template" &&
+      hasAttr(child, "shadowrootmode")
+    );
   }
   return false;
 }
 
 /**
- * Scans HTML for Custom Element tags (e.g. `<counter-button>`), expands Declarative Shadow DOM
- * (`<template shadowrootmode="open">`) recursively when triad `.html`/`.css` files exist,
- * and auto-injects the corresponding `<script type="module" src="...">` into `<head>`.
+ * Scans HTML via the unified AST for Custom Element tags (e.g. `<counter-button>`),
+ * expands Declarative Shadow DOM (`<template shadowrootmode="open">`) recursively when
+ * triad `.html`/`.css` files exist, merges optional root `<template>` attributes onto the
+ * host element, and auto-injects `<script type="module" src="...">` into `<head>`.
  */
 export async function resolveWebComponentsInHtml(options: {
   html: string;
@@ -37,7 +75,7 @@ export async function resolveWebComponentsInHtml(options: {
   cssGraph: CssDependencyGraph;
   scopeRegistry: ScopeRegistry;
   warnedUnknownTags: Set<string>;
-  resolveComponentsFn: (
+  resolveTemplateFn: (
     html: string,
     context: Record<string, unknown>,
     currentFile: string
@@ -51,13 +89,12 @@ export async function resolveWebComponentsInHtml(options: {
     cssGraph,
     scopeRegistry,
     warnedUnknownTags,
-    resolveComponentsFn,
+    resolveTemplateFn,
   } = options;
 
   const scriptsToInject: string[] = [];
   const injectedPaths = new Set<string>();
 
-  let result = html;
   const globalRoot = cssGraph.getGlobalRoot();
   let globalCssBlock = "";
   if (globalRoot.root) {
@@ -70,23 +107,28 @@ export async function resolveWebComponentsInHtml(options: {
     }
   }
 
+  const ast = parseHtmlAst(html);
+  const existingScriptsHtml = html;
+
   let iterations = 0;
   const maxIterations = 10;
 
   while (iterations < maxIterations) {
     iterations++;
-    const tagRegex = /<([a-z][a-z0-9]*-[a-z0-9-]*)/gi;
-    let match: RegExpExecArray | null;
-    const discoveredTags = new Set<string>();
 
-    while ((match = tagRegex.exec(result)) !== null) {
-      discoveredTags.add(match[1].toLowerCase());
-    }
+    const customElements: ElementNode[] = [];
+    walkElements(ast, (el) => {
+      if (el.tagLower.includes("-")) {
+        customElements.push(el);
+      }
+    });
 
     let modified = false;
 
-    for (const tag of discoveredTags) {
+    for (const el of customElements) {
+      const tag = el.tagLower;
       const scriptPath = vfs.registry.findScriptForTag(tag);
+
       if (!scriptPath) {
         if (!RESERVED_W3C_TAGS.has(tag) && !warnedUnknownTags.has(tag)) {
           warnedUnknownTags.add(tag);
@@ -101,7 +143,7 @@ export async function resolveWebComponentsInHtml(options: {
       const rel = relative(config.root, scriptPath).replace(/\\/g, "/");
       const publicSrc = rel.startsWith("/") ? rel : `/${rel}`;
 
-      if (!injectedPaths.has(publicSrc) && !hasScriptWithSrc(result, publicSrc)) {
+      if (!injectedPaths.has(publicSrc) && !hasScriptWithSrc(existingScriptsHtml, publicSrc)) {
         injectedPaths.add(publicSrc);
         scriptsToInject.push(`<script type="module" src="${publicSrc}"></script>`);
       }
@@ -109,17 +151,7 @@ export async function resolveWebComponentsInHtml(options: {
       const triad = findTriadForScript(scriptPath, (p) => vfs.hasFile(p));
       if (!triad || (!triad.htmlPath && !triad.cssPath)) continue;
 
-      const elementRegex = new RegExp(`<${tag}(\\s+[^>]*?)?(\\s*\\/?)>`, "gi");
-      let hasUnexpanded = false;
-      result.replace(elementRegex, (fullMatch, _attrs, _selfClose, offset, fullString) => {
-        const remainder = fullString.slice(offset + fullMatch.length).trimStart();
-        if (!remainder.startsWith("<template") || !remainder.includes("shadowrootmode=")) {
-          hasUnexpanded = true;
-        }
-        return fullMatch;
-      });
-
-      if (!hasUnexpanded) continue;
+      if (hasExpandedDsdTemplate(el)) continue;
 
       let siblingCssBlock = "";
       if (triad.cssPath) {
@@ -138,6 +170,10 @@ export async function resolveWebComponentsInHtml(options: {
 
       let templateHtml = "<slot></slot>";
       let scopedDsdCssBlock = "";
+      let dsdTemplateAttrs: HtmlAttribute[] = [
+        { name: "shadowrootmode", value: "open", hasValue: true, quote: '"' },
+      ];
+
       if (triad.htmlPath) {
         let rawHtml = "";
         try {
@@ -145,24 +181,57 @@ export async function resolveWebComponentsInHtml(options: {
         } catch {
           rawHtml = await Bun.file(triad.htmlPath).text();
         }
-        const originalRawHtml = rawHtml;
-        rawHtml = await resolveComponentsFn(rawHtml, context, triad.htmlPath);
-        rawHtml = resolveConditionals(rawHtml, context, {
-          filePath: triad.htmlPath,
-          source: originalRawHtml,
-          projectRoot: config.root,
-        });
-        rawHtml = interpolateTemplate(rawHtml, context);
 
-        if (rawHtml.includes("<style") && rawHtml.includes("scoped")) {
-          const extracted = extractScopedStyles(rawHtml, scopeRegistry);
-          rawHtml = extracted.html;
+        const rawAst = parseHtmlAst(rawHtml);
+        const hasTopLevelTemplate = rawAst.some(
+          (n): n is ElementNode => n.type === "element" && n.tagLower === "template"
+        );
+
+        let innerRawHtml = rawHtml;
+
+        if (hasTopLevelTemplate) {
+          // Explicit <template> root must be the ONLY root element
+          const templateRoot = assertSingleRootNode({
+            nodes: rawAst,
+            templatePath: triad.htmlPath,
+            rawSource: rawHtml,
+            projectRoot: config.root,
+            kindLabel: "Web Component",
+          });
+
+          // Merge non-shadowroot attributes (class, style, id, role, data-*, aria-*, etc.) onto host
+          mergeRootAttributes(el, templateRoot.attrs, "web-component");
+
+          // Preserve explicit shadowroot* attributes (defaulting shadowrootmode="open")
+          const explicitShadowAttrs = templateRoot.attrs
+            .filter((a) => SHADOWROOT_TEMPLATE_ATTRS.has(a.name.toLowerCase()))
+            .map((a) => ({ ...a }));
+          if (!explicitShadowAttrs.some((a) => a.name.toLowerCase() === "shadowrootmode")) {
+            explicitShadowAttrs.unshift({
+              name: "shadowrootmode",
+              value: "open",
+              hasValue: true,
+              quote: '"',
+            });
+          }
+          dsdTemplateAttrs = explicitShadowAttrs;
+
+          innerRawHtml = serializeHtmlAst(templateRoot.children);
+        }
+
+        let evaluatedHtml = await resolveTemplateFn(innerRawHtml, context, triad.htmlPath);
+
+        if (evaluatedHtml.includes("<style") && evaluatedHtml.includes("scoped")) {
+          const extracted = extractScopedStyles(evaluatedHtml, scopeRegistry, {
+            rootIsShadowHost: true,
+          });
+          evaluatedHtml = extracted.html;
           if (extracted.scopedRules.length > 0) {
             scopedDsdCssBlock = `<style data-buntic="dsd-scoped">\n${extracted.scopedRules.join("\n\n")}\n</style>`;
           }
         }
 
-        templateHtml = rawHtml.trim();
+        templateHtml = evaluatedHtml.trim();
       }
 
       const shadowParts: string[] = [];
@@ -171,29 +240,36 @@ export async function resolveWebComponentsInHtml(options: {
       if (scopedDsdCssBlock) shadowParts.push(scopedDsdCssBlock);
       if (templateHtml) shadowParts.push(templateHtml);
 
-      const dsdContent = shadowParts.join("\n");
-      const templateTag = `<template shadowrootmode="open">\n${dsdContent}\n</template>`;
+      const dsdContent = `\n${shadowParts.join("\n")}\n`;
+      const dsdChildren: TemplateNode[] = parseHtmlAst(dsdContent);
 
-      result = result.replace(elementRegex, (fullMatch, attrs, selfClose, offset, fullString) => {
-        const isSelfClosing = selfClose && selfClose.trim() === "/";
-        const attrStr = attrs ? ` ${attrs.trim()}` : "";
+      const dsdTemplateNode: ElementNode = {
+        type: "element",
+        tag: "template",
+        tagLower: "template",
+        attrs: dsdTemplateAttrs,
+        selfClosing: false,
+        isVoid: false,
+        children: dsdChildren,
+        start: -1,
+        openTagEnd: -1,
+        end: -1,
+      };
 
-        const remainder = fullString.slice(offset + fullMatch.length).trimStart();
-        if (remainder.startsWith("<template") && remainder.includes("shadowrootmode=")) {
-          return fullMatch;
-        }
-
-        modified = true;
-        return isSelfClosing
-          ? `<${tag}${attrStr}>\n${templateTag}\n</${tag}>`
-          : `<${tag}${attrStr}>\n${templateTag}`;
-      });
+      el.selfClosing = false;
+      el.children.unshift(
+        { type: "text", value: "\n", start: -1, end: -1 },
+        dsdTemplateNode
+      );
+      modified = true;
     }
 
     if (!modified) {
       break;
     }
   }
+
+  let result = serializeHtmlAst(ast);
 
   if (scriptsToInject.length > 0) {
     result = injectIntoHead(result, `  ${scriptsToInject.join("\n  ")}`, "append");

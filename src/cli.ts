@@ -4,7 +4,7 @@ import { resolveConfig } from "./config.ts";
 import { Builder } from "./builder/builder.ts";
 import { startDevServer } from "./server/dev.ts";
 import { AssetCache } from "./assets/cache.ts";
-import { initProject, AVAILABLE_TEMPLATES } from "./init.ts";
+import { initProject, updateProject, AVAILABLE_TEMPLATES } from "./init.ts";
 import { getPackageRoot, registerBunticModuleResolver, syncProjectTypes } from "./runtime.ts";
 import { getErrorMessage } from "./utils/logger.ts";
 
@@ -94,6 +94,22 @@ export async function runCLI(args: string[]): Promise<void> {
       return;
     }
 
+    if (command === "update") {
+      const result = updateProject({
+        targetDir,
+        includeSkills,
+      });
+
+      console.log(
+        `\n🔄 \x1b[36m[Buntic]\x1b[0m Updated project assets (\x1b[33mv${result.version}\x1b[0m) in: \x1b[32m${result.targetDir}\x1b[0m`
+      );
+      if (result.skillsDir) {
+        console.log(`  ✔ Updated Buntic agent skill (${result.filesCopied} file(s)) in .agents/skills/buntic`);
+      }
+      console.log(`  ✔ Synchronized TypeScript definitions in .buntic/types/\n`);
+      return;
+    }
+
     if (command === "clean") {
       const config = await resolveConfig(targetDir);
       console.log(`\n🧹 \x1b[36m[Buntic]\x1b[0m Cleaning build and cache directories for: \x1b[33m${config.root}\x1b[0m`);
@@ -159,6 +175,7 @@ function printHelp(): void {
 
 \x1b[1mCOMMANDS:\x1b[0m
   init [dir]      Initialize a new Buntic project (zero package.json)
+  update [dir]    Update Buntic agent skills (.agents/skills/buntic) and .buntic/types/
   dev [dir]       Start the development server with live reload
   build [dir]     Build the static site for production into dist/
   clean [dir]     Remove dist/ and .buntic/cache/ directories
@@ -166,7 +183,7 @@ function printHelp(): void {
 
 \x1b[1mOPTIONS:\x1b[0m
   -t, --template <name>   Template for init: ${AVAILABLE_TEMPLATES.join(", ")} (default: blank)
-  --no-skills             Skip installing agent skills in .agents/skills/buntic
+  --no-skills             Skip installing/updating agent skills in .agents/skills/buntic
   -f, --force             Allow init in a non-empty directory
   -p, --port <port>       Port to run dev server on (default: 3000)
   -o, --outdir <dir>      Output directory for build (default: dist)
@@ -177,6 +194,8 @@ function printHelp(): void {
 \x1b[1mEXAMPLES:\x1b[0m
   $ buntic init mi-sitio
   $ buntic init mi-sitio --template simple
+  $ buntic update
+  $ buntic update mi-sitio --no-skills
   $ buntic dev
   $ buntic dev my-site --port 8080
   $ buntic build

@@ -2,7 +2,15 @@ import { existsSync, statSync } from "node:fs";
 import type { ResolvedConfig } from "../types.ts";
 import { ImageProcessor, type ProcessedVariant } from "./image-processor.ts";
 import { StorageManager } from "../storage/loader.ts";
-import { escapeHtml, parseHtmlAttributes, replaceLiteral } from "../utils/html.ts";
+import {
+  attrsToRecord,
+  parseHtmlAst,
+  serializeHtmlAst,
+  serializeHtmlNode,
+  type ElementNode,
+  type TemplateNode,
+} from "../template/html-ast.ts";
+import { escapeHtml, parseHtmlAttributes } from "../utils/html.ts";
 import { resolveLocalAssetPath } from "../utils/paths.ts";
 
 export interface EmittedAsset {
@@ -41,63 +49,76 @@ export class PhotoProcessor {
   }
 
   public async processHtml(html: string, templatePath: string): Promise<string> {
-    const photoRegex = /<photo\b([^>]*?)(?:\/>|>[\s\S]*?<\/photo>|>)/gi;
-    const matches: Array<{ fullMatch: string; attrString: string }> = [];
+    const ast = parseHtmlAst(html);
+    let modified = false;
 
-    let m: RegExpExecArray | null;
-    while ((m = photoRegex.exec(html)) !== null) {
-      matches.push({ fullMatch: m[0], attrString: m[1] });
-    }
+    const transformNodes = async (nodes: TemplateNode[]): Promise<TemplateNode[]> => {
+      const output: TemplateNode[] = [];
 
-    if (matches.length === 0) {
-      return html;
-    }
+      for (const node of nodes) {
+        if (node.type !== "element") {
+          output.push(node);
+          continue;
+        }
 
-    let resultHtml = html;
+        if (node.tagLower === "photo") {
+          const attrs = attrsToRecord(node, "");
+          const src = attrs.src;
+          const key = attrs.key;
+          const storage = attrs.storage;
 
-    for (const match of matches) {
-      const attrs = this.parseAttributes(match.attrString);
-      const src = attrs.src;
-      const key = attrs.key;
-      const storage = attrs.storage;
+          if (!src && !key) {
+            throw new Error(
+              `[Buntic Error] <photo> tag must have a "src" (for local files) or a "key" (for remote storage) in "${templatePath}".\n` +
+                `  Found: ${serializeHtmlNode(node)}`
+            );
+          }
 
-      if (!src && !key) {
-        throw new Error(
-          `[Buntic Error] <photo> tag must have a "src" (for local files) or a "key" (for remote storage) in "${templatePath}".\n` +
-            `  Found: ${match.fullMatch}`
-        );
+          const widths = attrs.widths
+            ? attrs.widths
+                .split(",")
+                .map((w) => parseInt(w.trim(), 10))
+                .filter((w) => !isNaN(w) && w > 0)
+            : undefined;
+
+          const variants = await this.resolveVariants({
+            src,
+            key,
+            storage,
+            widths,
+            templatePath,
+          });
+
+          for (const variant of variants) {
+            const outFileName = `assets/images/${variant.hash}.webp`;
+            const url = `/${outFileName}`;
+            this.emittedAssets.set(url, {
+              outputPath: outFileName,
+              url,
+              bytes: variant.bytes,
+            });
+          }
+
+          const replacementImg = this.buildImgTag(variants, attrs, widths);
+          output.push(...parseHtmlAst(replacementImg));
+          if (node.unclosed && node.children.length > 0) {
+            output.push(...(await transformNodes(node.children)));
+          }
+          modified = true;
+          continue;
+        }
+
+        if (node.children.length > 0) {
+          node.children = await transformNodes(node.children);
+        }
+        output.push(node);
       }
 
-      const widths = attrs.widths
-        ? attrs.widths
-            .split(",")
-            .map((w) => parseInt(w.trim(), 10))
-            .filter((w) => !isNaN(w) && w > 0)
-        : undefined;
+      return output;
+    };
 
-      const variants = await this.resolveVariants({
-        src,
-        key,
-        storage,
-        widths,
-        templatePath,
-      });
-
-      for (const variant of variants) {
-        const outFileName = `assets/images/${variant.hash}.webp`;
-        const url = `/${outFileName}`;
-        this.emittedAssets.set(url, {
-          outputPath: outFileName,
-          url,
-          bytes: variant.bytes,
-        });
-      }
-
-      const replacementImg = this.buildImgTag(variants, attrs, widths);
-      resultHtml = replaceLiteral(resultHtml, match.fullMatch, replacementImg);
-    }
-
-    return resultHtml;
+    const transformed = await transformNodes(ast);
+    return modified ? serializeHtmlAst(transformed) : html;
   }
 
   private async resolveVariants(options: {

@@ -4,32 +4,40 @@ Este documento define la visión técnica y las etapas de desarrollo planificada
 
 ---
 
-## 📍 Estado Actual: v0.4.0 (Control de Flujo Avanzado, Expresiones Seguras y Diagnósticos de Plantilla)
+## 📍 Estado Actual: v0.5.0 (Mini-AST HTML Unificado, Fusión de Clases/Atributos y `buntic update`)
 
-Buntic cuenta con un motor de compilación maduro, cobertura de pruebas completa (160+ tests pasando) y cero dependencias de terceros:
+Buntic cuenta con un motor de compilación basado en un **mini-AST HTML unificado sin dependencias**, cobertura de pruebas completa (175+ tests pasando) y cero dependencias de terceros:
 
-- [x] **Motor de Plantillas Declarativo y Control de Flujo:**
-  - `<layout>`, `<slot>` y slots con nombre.
+- [x] **Mini-AST HTML Unificado y Motor de Plantillas Declarativo:**
+  - Parser y serializador HTML balanceado único (`src/template/html-ast.ts`) compartido por todas las etiquetas (`<layout>`, `<component>`, `<slot>`, `<each>`, `<if>`, `<unless>`, `<match>`, `<style scoped>`, Web Components DSD, `<photo>` y `<seo>`), inmune a comentarios HTML, bloques `<script>`/`<style>` y operadores `>` dentro de comillas.
+  - Registro declarativo de handlers de etiquetas (`registerTagHandler`), permitiendo añadir nuevas etiquetas con soporte automático de anidamiento balanceado y atributo condicional `if="..."`.
+  - Anidamiento arbitrario y seguro de `<component>`, atributos `if="..."`, `slot="..."` y `<layout>`.
+  - Regla estricta de elemento raíz único en componentes (`.html`, `.svg` y `<template>` explícito en Web Components) con diagnóstico estructurado `BunticTemplateError`.
+  - Fusión unificada de clases (`class`, deduplicadas), estilos (`style`, concatenados) y atributos globales (`id`, `role`, `data-*`, `aria-*`) en componentes `.html`, `.svg` y Web Components (sin filtrar props de datos como `title` o `msg` al DOM).
   - `<each>` con auto-spread, anidamiento balanceado y fallbacks de 3 niveles (`<none>` para listas vacías, `<else>` para datos no definidos y `<default>` como fallback universal).
   - Directivas de decisión de una palabra (sin colisiones con Web Components ni SVG): `<if>`, `<unless>`, `<match>`/`<case>` con `<else>`, `<none>` y `<default>`.
   - Evaluador de expresiones seguras en `is="..."` sin `eval` (`!`, `===`, `!==`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, paréntesis, rutas anidadas y `.length`) y atributos literales con validación estricta de tipo (`string`, `number`, `boolean`, `min`, `max`).
   - Diagnóstico detallado de errores de plantillas (`BunticTemplateError`) con archivo fuente, `línea:columna`, *code frame* subrayado, archivo resuelto, sugerencias accionables (`Hint`) y overlay HTML con live-reload en `buntic dev`.
 - [x] **Virtual File System (VFS) en RAM:** Indexación instantánea en memoria y resolución de rutas relativas (`./`, `../`) con soporte nativo para navegación `Ctrl + Click` en Visual Studio Code.
-- [x] **Estilos Scoped Nativos y Grafo de Dependencias CSS:** Bloques `<style scoped>` con selector `&` / `:host`, clases deterministas `bs-...`, deduplicación en bucles y resolución de grafos dirigidos de `@import` locales evitando ciclos. Co-ubicación de archivos CSS hermanos (`.html` + `.css` y `.svg` + `.css`) y ordenamiento determinista por proximidad/profundidad en el árbol DOM.
+- [x] **Estilos Scoped Nativos y Grafo de Dependencias CSS:** Bloques `<style scoped>` con selector `&` / `:host`, clases deterministas `bs-...`, deduplicación en bucles y resolución de grafos dirigidos de `@import` locales evitando ciclos. Co-ubicación de archivos CSS hermanos (`.html` + `.css` y `.svg` + `.css`) y ordenamiento determinista por proximidad/profundidad en el árbol DOM sobre el mini-AST.
 - [x] **Web Components Nativos + Declarative Shadow DOM (DSD):**
   - Generación de Declarative Shadow DOM con tríadas co-ubicadas (`.ts` + `.html` + `.css`).
+  - Raíz `<template>` opcional en plantillas `.html` de Web Components para declarar y fusionar `class`, `style` y atributos por defecto directamente en el elemento host (`<web-component class="b a">`), con raíz implícita cuando se omite `<template>`.
+  - Soporte de `<style scoped>` directo bajo `<template>` compilando `&`, `&.clase` y `&:estado` hacia `:host`, `:host(.clase)` y `:host(:estado)`.
   - Anidación recursiva de Web Components dentro de plantillas HTML hermanas y proyección de slots.
   - Aislamiento de estilos scoped dentro de plantillas DSD (`<template shadowrootmode="open">`) sin fugas al `<head>`.
   - Auto-importación de scripts sin etiquetas `<script>` manuales.
   - Alias de alta productividad `<component src="...ts" />` y `<component src="...ts">...</component>` para navegación rápida en IDE.
   - Validación W3C, prevención de colisiones de etiquetas y alertas en tiempo de compilación.
 - [x] **Componentes SVG Nativos Inline:**
-  - Inclusión declarativa mediante `<component src="...svg" />` con passthrough e interpolación de atributos (`class`, `width`, `height`, `aria-*`, `role`).
+  - Inclusión declarativa mediante `<component src="...svg" />` con fusión unificada de atributos (`class`, `style`, `width`, `height`, `aria-*`, `role`).
   - Limpieza automática de prólogos XML (`<?xml ...?>`) y declaraciones `<!DOCTYPE ...>`.
   - Soporte para `<style scoped>` interno y archivos CSS hermanos (`.svg` + `.css`) con selector `&`.
   - Soporte transparente tanto en HTML estándar como dentro de plantillas Declarative Shadow DOM.
-- [x] **Entorno de Desarrollo Integrado:** Servidor `buntic dev` con WebSockets nativos de Bun, live-reload automático y transpilación al vuelo de TypeScript y JSX.
-- [x] **Compilador de Producción:** Comando `buntic build` con minificación y empaquetado ultraveloz mediante `Bun.build`.
+- [x] **Entorno de Desarrollo, Compilador y Mantenimiento CLI:**
+  - Servidor `buntic dev` con WebSockets nativos de Bun, live-reload automático y transpilación al vuelo de TypeScript y JSX.
+  - Compilador de producción `buntic build` con minificación y empaquetado ultraveloz mediante `Bun.build`.
+  - Comando `buntic update [dir]` para actualizar la skill oficial (`.agents/skills/buntic/`) y las definiciones TypeScript (`.buntic/types/`) en proyectos ya inicializados.
 
 ---
 

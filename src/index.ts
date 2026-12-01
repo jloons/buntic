@@ -81,10 +81,13 @@ export {
 export { startDevServer, type DevServerInstance } from "./server/dev.ts";
 export {
   initProject,
+  updateProject,
   AVAILABLE_TEMPLATES,
   type TemplateName,
   type InitProjectOptions,
   type InitProjectResult,
+  type UpdateProjectOptions,
+  type UpdateProjectResult,
 } from "./init.ts";
 export {
   registerBunticModuleResolver,

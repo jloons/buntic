@@ -19,7 +19,7 @@ Esta skill proporciona las directrices maestras, sintaxis declarativa y reglas d
 1. **Cero Dependencias Externas ni `package.json` obligatorio:** No instales paquetes de npm (`sharp`, `@aws-sdk`, `pg`, `ioredis`, `better-sqlite3`, etc.). Utiliza exclusivamente las APIs nativas de Bun (`>=1.4.0`: `Bun.Image`, `Bun.S3Client`, `bun:sqlite`, `Bun.sql`, `RedisClient`, `Bun.build`) y los módulos integrados de Buntic (`defineConfig`, `createOrasStorage`, `OrasClient`). Los proyectos creados con `buntic init` funcionan directamente con el CLI global y solo necesitan `tsconfig.json` (los tipos se sincronizan automáticamente en `.buntic/types/`).
 2. **URLs Limpias por Archivo:** Cada archivo en `pages/` genera una URL limpia sin extensión `.html` (ej. `pages/acerca.html` &rarr; `/acerca` &rarr; `dist/acerca/index.html`).
 3. **Usa `&` para estilizar el elemento raíz en Scoped CSS:** Tanto en `<style scoped>` como en archivos `.css` hermanos (`.html` + `.css`), todo selector **sin `&`** (o `:host`) se compila como descendiente (`.bs-xxxx .clase`) y **NO aplica al elemento raíz**. Para estilizar la raíz o sus estados escribe siempre `& { ... }`, `&:hover { ... }`, `&:hover .hijo { ... }` o `&.activo { ... }` — nunca `.clase-raiz { ... }`.
-4. **Regla 1:1 de Web Components:** Un Web Component por archivo (`.ts` o `.js`). El nombre del archivo debe coincidir de forma idéntica con el tag Custom Element (`counter-button.ts` &rarr; `<counter-button>`). Pueden anidarse entre sí con expansión recursiva de Declarative Shadow DOM (DSD).
+4. **Raíz Única en Componentes y Regla 1:1 de Web Components:** Todo componente `.html` y `.svg` debe tener **un único elemento raíz** (tener 0 o >1 elementos raíz lanza `BunticTemplateError`). Los atributos `class` (fusionado y deduplicado), `style` (concatenado), `id`, `role`, `data-*` y `aria-*` pasados en `<component>` se aplican automáticamente a la raíz (salvo que el template los interpole con `{{ ... }}`); el resto de atributos (`title`, `msg`, etc.) quedan como props de datos. Para Web Components: un archivo `.ts`/`.js` por tag (`counter-button.ts` &rarr; `<counter-button>`), y su `.html` hermano puede usar opcionalmente `<template class="...">` como raíz única explícita para fusionar clases/atributos al host (si se omite `<template>`, la raíz queda implícita).
 5. **Espacios de Nombres Reservados y Acceso a Loaders:** `params`, `props`, `env`, `seo`, `feed`. No los uses como identificadores en `data/*.json`. En plantillas HTML, los datos devueltos por un loader `.data.ts` (estático o dinámico) se consumen siempre bajo `props.*` (ej. `{{ props.product.name }}`, `<each in="props.featured">`, `{{ props.page.currentPage }}`) y los parámetros de ruta bajo `params.*`.
 6. **No uses `<img>` crudo cuando optimices ni `<photo>` para SVG:** Usa `<photo>` exclusivamente para imágenes rasterizadas (compresión WebP, dimensiones anti-CLS automáticas y `srcset`). Para gráficos vectoriales SVG usa `<component src="...svg" />` cuando necesites estilizarlos inline (colores vía `currentColor`, clases o accesibilidad) o `<img src="/icono.svg">` apuntando a `public/` para SVGs estáticos externos.
 7. **No dupliques metadatos en `<head>`:** Usa la etiqueta `<seo>` en la página o el objeto `seo` en el loader hermano para que Buntic genere los metatags OpenGraph, Twitter y canonical consolidados.
@@ -88,21 +88,23 @@ mi-proyecto/
 ```
 
 ### 2. Componentes (`<component>`)
+Todos los componentes soportan **anidamiento arbitrario** (`<component>` dentro de `<component>`, con `<style scoped>` arriba o debajo de `<slot>`), exigen **raíz única** y fusionan `class`, `style`, `id`, `role`, `data-*` y `aria-*` sobre el elemento raíz:
 ```html
-<!-- Componente estático HTML -->
-<component src="../components/card.html" title="Rápido" description="Sin dependencias">
-  <a href="/info">Ver más</a>
+<!-- Componente estático HTML (clases y data-* fusionados en la raíz; title/description como props) -->
+<component src="../components/card.html" class="featured" data-id="1" title="Rápido" description="Sin dependencias">
+  <component src="../components/button.html" class="primary">Ver más</component>
 </component>
 
 <!-- Componente SVG inline con fusión de clases, accesibilidad y dimensiones -->
 <component src="../icons/clipboard.svg" class="badge-icon" aria-hidden="true" />
 
-<!-- Web Component cliente interactivo (navegable con Ctrl + Click) -->
-<component src="../components/counter-button.ts" id="contador" />
+<!-- Web Component cliente interactivo (navegable con Ctrl + Click; fusiona con <template class="..."> si existe) -->
+<component src="../components/counter-button.ts" id="contador" class="lg" />
 ```
 
 > [!NOTE]
-> Cuando se usa `<component src="...svg">`, el SVG se inserta inline en el DOM. Puedes aplicar `<style scoped>` dentro del propio SVG o crear un CSS hermano co-ubicado (`.svg` + `.css`). Además, si se utiliza dentro de la plantilla DSD de un Web Component (`.html`), los estilos scoped se mantienen aislados en el `<template shadowrootmode="open">` sin fugas al `<head>`.
+> - En plantillas `.html` de Web Components, si usas `<template class="base">...</template>` como raíz única explícita, sus atributos (`class`, `style`, `id`, `role`, `data-*`, `aria-*`) se fusionan con el elemento host `<counter-button class="base lg">`, y cualquier `<style scoped>` directo bajo `<template>` compila `&` a `:host` (`&.active` → `:host(.active)`, `&:hover` → `:host(:hover)`). Si omites `<template>`, todo el HTML se trata dentro de un `<template shadowrootmode="open">` implícito.
+> - Cuando se usa `<component src="...svg">`, el SVG se inserta inline en el DOM y sus estilos scoped se mantienen aislados en `<template shadowrootmode="open">` cuando se usa dentro de un Web Component.
 
 ### 3. Imágenes Optimizadas (`<photo>`)
 Transformada automáticamente a `<img>` con WebP, `loading="lazy"`, `decoding="async"` y dimensiones físicas anti-CLS:
@@ -374,6 +376,7 @@ export default defineConfig({
 | Comando | Descripción |
 | :--- | :--- |
 | `buntic init [dir]` | Inicializa un nuevo proyecto (`--template blank\|simple`, por defecto `blank`, sin `package.json`) |
+| `buntic update [dir]` | Actualiza la skill oficial (`.agents/skills/buntic/`) y los tipos (`.buntic/types/`) en un proyecto existente (`--no-skills` para solo tipos) |
 | `buntic dev [dir]` | Servidor de desarrollo en `http://localhost:3000` con live-reload |
 | `buntic dev --clean-cache` | Servidor de desarrollo purgando caché previo de imágenes |
 | `buntic build [dir]` | Compila todo el sitio para producción en `dist/` |

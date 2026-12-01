@@ -1,22 +1,61 @@
 /**
- * Buntic Scoped CSS Processor
- * Handles <style scoped> blocks, scoping registry, sibling CSS attachment,
- * and depth-ordered extraction.
+ * Buntic Scoped CSS Processor (AST-backed)
+ * Handles `<style scoped>` blocks, scoping registry, sibling CSS attachment,
+ * `:host` compilation for Web Component `<template>` roots, and depth-ordered extraction.
  */
 
 import { transformScopedCss } from "./css-scoper.ts";
 import {
-  addClassToOpenTag,
-  findParentTagOfScopedStyle,
-  findSingleRootElement,
-  type RootElementInfo,
-} from "./html-scanner.ts";
+  analyzeSingleRoot,
+  getAttr,
+  hasAttr,
+  mergeClasses,
+  parseHtmlAst,
+  serializeHtmlAst,
+  serializeOpenTag,
+  setAttr,
+  type ElementNode,
+  type TemplateNode,
+} from "./html-ast.ts";
 
-export { findSingleRootElement, transformScopedCss, type RootElementInfo };
+export { transformScopedCss };
+
+export interface RootElementInfo {
+  tag: string;
+  openTagStart: number;
+  openTagEnd: number;
+  openTagRaw: string;
+}
 
 export interface ScopedCssExtraction {
   html: string;
   scopedRules: string[];
+}
+
+export interface ExtractScopedStylesOptions {
+  /**
+   * When true (inside a Web Component's Shadow DOM template), `<style scoped>` blocks
+   * at root level (`parent === null`) compile `&` to `:host` instead of generating a `.bs-*` class.
+   */
+  rootIsShadowHost?: boolean;
+}
+
+/**
+ * Validates whether an HTML string has exactly one top-level container element.
+ * Returns information about the root element's opening tag, or null otherwise.
+ */
+export function findSingleRootElement(html: string): RootElementInfo | null {
+  const ast = parseHtmlAst(html);
+  const analysis = analyzeSingleRoot(ast);
+  if (!analysis.root) return null;
+
+  const root = analysis.root;
+  return {
+    tag: root.tag,
+    openTagStart: root.start,
+    openTagEnd: root.openTagEnd,
+    openTagRaw: root.openTagRaw ?? serializeOpenTag(root),
+  };
 }
 
 /**
@@ -67,63 +106,101 @@ export class ScopeRegistry {
 }
 
 /**
- * Extracts all `<style scoped>` blocks from HTML, injects deterministic scope classes
- * onto enclosing parent tags, and orders emitted rules by ascending DOM depth.
+ * Extracts all `<style scoped>` blocks from HTML using the unified HTML Mini-AST,
+ * injects deterministic scope classes onto enclosing parent elements, compiles
+ * top-level Shadow DOM `<style scoped>` blocks to `:host` when `rootIsShadowHost` is set,
+ * and orders emitted rules by ascending DOM depth.
  */
 export function extractScopedStyles(
   html: string,
-  registry: ScopeRegistry = new ScopeRegistry()
+  registry: ScopeRegistry = new ScopeRegistry(),
+  options: ExtractScopedStylesOptions = {}
 ): ScopedCssExtraction {
-  let currentHtml = html;
+  const ast = parseHtmlAst(html);
   const ruleEntries = new Map<string, { css: string; depth: number; order: number }>();
   let orderCounter = 0;
 
-  const scopedTagRegex = /<style\b(?=[^>]*\s+scoped(?=[\s=>]))[^>]*>([\s\S]*?)<\/style>/i;
+  const processList = (
+    nodes: TemplateNode[],
+    parent: ElementNode | null,
+    parentDepth: number
+  ): TemplateNode[] => {
+    const kept: TemplateNode[] = [];
 
-  let match: RegExpExecArray | null;
-  while ((match = scopedTagRegex.exec(currentHtml)) !== null) {
-    const fullStyleBlock = match[0];
-    const cssContent = match[1];
-    const styleStartIndex = match.index;
-
-    const parent = findParentTagOfScopedStyle(currentHtml, styleStartIndex);
-    const depth = parent ? parent.depth : 0;
-    const scopeClass = registry.getScopeId(cssContent);
-
-    if (parent) {
-      const updatedParentTag = addClassToOpenTag(parent.raw, scopeClass);
-      const beforeParent = currentHtml.slice(0, parent.start);
-      const afterParentStart = currentHtml.slice(parent.end, styleStartIndex);
-      const afterStyle = currentHtml.slice(styleStartIndex + fullStyleBlock.length);
-
-      currentHtml = beforeParent + updatedParentTag + afterParentStart + afterStyle;
-    } else {
-      currentHtml =
-        currentHtml.slice(0, styleStartIndex) +
-        currentHtml.slice(styleStartIndex + fullStyleBlock.length);
-    }
-
-    const existing = ruleEntries.get(scopeClass);
-    if (!existing) {
-      const transformedCss = transformScopedCss(cssContent, scopeClass);
-      if (transformedCss.trim()) {
-        ruleEntries.set(scopeClass, {
-          css: transformedCss,
-          depth,
-          order: orderCounter++,
-        });
+    for (const node of nodes) {
+      if (node.type !== "element") {
+        kept.push(node);
+        continue;
       }
-    } else if (depth > existing.depth) {
-      existing.depth = depth;
+
+      if (node.tagLower === "style" && hasAttr(node, "scoped")) {
+        const cssContent = node.rawContent ?? "";
+
+        if (parent) {
+          const scopeClass = registry.getScopeId(cssContent);
+          const merged = mergeClasses(getAttr(parent, "class"), scopeClass);
+          setAttr(parent, "class", merged);
+
+          const existing = ruleEntries.get(scopeClass);
+          if (!existing) {
+            const transformedCss = transformScopedCss(cssContent, scopeClass);
+            if (transformedCss.trim()) {
+              ruleEntries.set(scopeClass, {
+                css: transformedCss,
+                depth: parentDepth,
+                order: orderCounter++,
+              });
+            }
+          } else if (parentDepth > existing.depth) {
+            existing.depth = parentDepth;
+          }
+        } else if (options.rootIsShadowHost) {
+          const normalizedKey = `__shadow_host__:${cssContent.trim().replace(/\r\n/g, "\n")}`;
+          if (!ruleEntries.has(normalizedKey)) {
+            const transformedCss = transformScopedCss(cssContent, ":host", true);
+            if (transformedCss.trim()) {
+              ruleEntries.set(normalizedKey, {
+                css: transformedCss,
+                depth: 0,
+                order: orderCounter++,
+              });
+            }
+          }
+        } else {
+          const scopeClass = registry.getScopeId(cssContent);
+          if (!ruleEntries.has(scopeClass)) {
+            const transformedCss = transformScopedCss(cssContent, scopeClass);
+            if (transformedCss.trim()) {
+              ruleEntries.set(scopeClass, {
+                css: transformedCss,
+                depth: 0,
+                order: orderCounter++,
+              });
+            }
+          }
+        }
+        // Strip the <style scoped> element from output HTML
+        continue;
+      }
+
+      if (node.children.length > 0) {
+        node.children = processList(node.children, node, parentDepth + 1);
+      }
+
+      kept.push(node);
     }
-  }
+
+    return kept;
+  };
+
+  const cleanedAst = processList(ast, null, 0);
 
   const scopedRules = Array.from(ruleEntries.values())
     .sort((a, b) => a.depth - b.depth || a.order - b.order)
     .map((entry) => entry.css);
 
   return {
-    html: currentHtml,
+    html: serializeHtmlAst(cleanedAst),
     scopedRules,
   };
 }

@@ -1,13 +1,11 @@
 /**
- * Template directive evaluators:
+ * Template directive evaluators operating over the unified HTML Mini-AST:
  * - Decision blocks: <if>, <unless>, <match>/<case>/<else>/<none>/<default>
  * - Safe expressions in is="..." and conditional attribute if="..."
  * - Strict typed value & range matchers (string, number, boolean, min, max)
- * - Variable interpolation {{ var ?? "fallback" }}
+ * - Variable interpolation {{ var ?? "fallback" }} and referenced variable extraction
  */
 
-import { parseHtmlAttributes } from "../utils/html.ts";
-import { findTopLevelBlocks, splitDirectSubBlocks, type TemplateBlock } from "./block-scanner.ts";
 import { BunticTemplateError, findSnippetLocation } from "./errors.ts";
 import {
   evaluateExpression,
@@ -15,6 +13,16 @@ import {
   getNestedValue,
   isTruthy,
 } from "./expressions.ts";
+import {
+  attrsToRecord,
+  findAttr,
+  getNodeSourceSlice,
+  parseHtmlAst,
+  removeAttr,
+  serializeHtmlAst,
+  type ElementNode,
+  type TemplateNode,
+} from "./html-ast.ts";
 
 export { evaluateExpression, ExpressionSyntaxError, getNestedValue, isTruthy };
 
@@ -32,8 +40,6 @@ interface ParsedValueMatchers {
   minVal?: number;
   maxVal?: number;
 }
-
-const NESTED_DIRECTIVE_SCOPES = ["if", "unless", "match", "each"];
 
 function buildError(options: {
   message: string;
@@ -70,13 +76,9 @@ function parseFiniteNumber(raw: string): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-/**
- * Parses and strictly validates typed/range matcher attributes (`string`, `number`, `boolean`,
- * `min`, `max`) on `<if>`, `<unless>`, or `<case>`.
- */
 function parseAndValidateMatchers(
   attrs: Record<string, string>,
-  block: TemplateBlock,
+  node: ElementNode,
   fallbackHtml: string,
   diag?: DirectiveDiagnosticContext
 ): ParsedValueMatchers {
@@ -92,14 +94,16 @@ function parseAndValidateMatchers(
     return { hasMatcher: false };
   }
 
+  const { snippet, openTag } = getNodeSourceSlice(fallbackHtml, node);
+
   if (activeCategories > 1) {
     throw buildError({
-      message: `[Buntic] Conflicting value matcher attributes on <${block.tag}>.`,
+      message: `[Buntic] Conflicting value matcher attributes on <${node.tagLower}>.`,
       hint: `Use a single matcher type ("string", "number", "boolean") or a numeric range ("min" / "max"), not a mix of incompatible attributes.`,
-      snippet: block.fullMatch,
-      openTag: block.openTag,
+      snippet,
+      openTag,
       fallbackHtml,
-      fallbackOffset: block.start,
+      fallbackOffset: node.start,
       diag,
     });
   }
@@ -112,12 +116,12 @@ function parseAndValidateMatchers(
     const parsed = parseFiniteNumber(attrs.number);
     if (parsed === null) {
       throw buildError({
-        message: `[Buntic] Invalid numeric literal "${attrs.number}" in number="..." attribute on <${block.tag}>.`,
+        message: `[Buntic] Invalid numeric literal "${attrs.number}" in number="..." attribute on <${node.tagLower}>.`,
         hint: `The "number" attribute expects a finite numeric literal (e.g. number="0" or number="42"). To compare against another variable, use an expression in is="..." (e.g. is="age === config.target").`,
-        snippet: block.fullMatch,
-        openTag: block.openTag,
+        snippet,
+        openTag,
         fallbackHtml,
-        fallbackOffset: block.start,
+        fallbackOffset: node.start,
         diag,
       });
     }
@@ -128,12 +132,12 @@ function parseAndValidateMatchers(
     const raw = attrs.boolean.trim();
     if (raw !== "true" && raw !== "false") {
       throw buildError({
-        message: `[Buntic] Invalid boolean literal "${attrs.boolean}" in boolean="..." attribute on <${block.tag}>.`,
+        message: `[Buntic] Invalid boolean literal "${attrs.boolean}" in boolean="..." attribute on <${node.tagLower}>.`,
         hint: `The "boolean" attribute only accepts "true" or "false".`,
-        snippet: block.fullMatch,
-        openTag: block.openTag,
+        snippet,
+        openTag,
         fallbackHtml,
-        fallbackOffset: block.start,
+        fallbackOffset: node.start,
         diag,
       });
     }
@@ -147,12 +151,12 @@ function parseAndValidateMatchers(
     const parsed = parseFiniteNumber(attrs.min);
     if (parsed === null) {
       throw buildError({
-        message: `[Buntic] Invalid numeric literal "${attrs.min}" in min="..." attribute on <${block.tag}>.`,
+        message: `[Buntic] Invalid numeric literal "${attrs.min}" in min="..." attribute on <${node.tagLower}>.`,
         hint: `The "min" attribute expects a finite numeric literal (e.g. min="18"). To compare against another variable, use is="age >= config.minAge".`,
-        snippet: block.fullMatch,
-        openTag: block.openTag,
+        snippet,
+        openTag,
         fallbackHtml,
-        fallbackOffset: block.start,
+        fallbackOffset: node.start,
         diag,
       });
     }
@@ -163,12 +167,12 @@ function parseAndValidateMatchers(
     const parsed = parseFiniteNumber(attrs.max);
     if (parsed === null) {
       throw buildError({
-        message: `[Buntic] Invalid numeric literal "${attrs.max}" in max="..." attribute on <${block.tag}>.`,
+        message: `[Buntic] Invalid numeric literal "${attrs.max}" in max="..." attribute on <${node.tagLower}>.`,
         hint: `The "max" attribute expects a finite numeric literal (e.g. max="30"). To compare against another variable, use is="age <= config.maxAge".`,
-        snippet: block.fullMatch,
-        openTag: block.openTag,
+        snippet,
+        openTag,
         fallbackHtml,
-        fallbackOffset: block.start,
+        fallbackOffset: node.start,
         diag,
       });
     }
@@ -177,12 +181,12 @@ function parseAndValidateMatchers(
 
   if (minVal !== undefined && maxVal !== undefined && minVal > maxVal) {
     throw buildError({
-      message: `[Buntic] Invalid range on <${block.tag}>: min="${minVal}" cannot be greater than max="${maxVal}".`,
+      message: `[Buntic] Invalid range on <${node.tagLower}>: min="${minVal}" cannot be greater than max="${maxVal}".`,
       hint: `Ensure min <= max (e.g. min="${maxVal}" max="${minVal}").`,
-      snippet: block.fullMatch,
-      openTag: block.openTag,
+      snippet,
+      openTag,
       fallbackHtml,
-      fallbackOffset: block.start,
+      fallbackOffset: node.start,
       diag,
     });
   }
@@ -190,10 +194,6 @@ function parseAndValidateMatchers(
   return { hasMatcher: true, minVal, maxVal };
 }
 
-/**
- * Strictly checks `val` against parsed typed/range matchers.
- * Rejects values whose runtime JavaScript type does not match the expected type.
- */
 function matchesValue(val: unknown, matchers: ParsedValueMatchers): boolean {
   if (matchers.stringVal !== undefined) {
     return typeof val === "string" && val === matchers.stringVal;
@@ -218,16 +218,15 @@ function matchesValue(val: unknown, matchers: ParsedValueMatchers): boolean {
 function evalDirectiveExpr(
   expr: string,
   context: Record<string, unknown>,
-  snippet: string,
-  openTag: string,
+  node: ElementNode,
   fallbackHtml: string,
-  fallbackOffset: number | undefined,
   diag?: DirectiveDiagnosticContext
 ): unknown {
   try {
     return evaluateExpression(expr, context);
   } catch (err: unknown) {
     const hint = err instanceof ExpressionSyntaxError ? err.hint : undefined;
+    const { snippet, openTag } = getNodeSourceSlice(fallbackHtml, node);
     throw buildError({
       message: `[Buntic] Invalid condition expression "${expr}".`,
       cause: err,
@@ -237,207 +236,286 @@ function evalDirectiveExpr(
       snippet,
       openTag,
       fallbackHtml,
-      fallbackOffset,
+      fallbackOffset: node.start,
       diag,
     });
   }
-}
-
-function evaluateDecisionBlock(
-  block: TemplateBlock,
-  context: Record<string, unknown>,
-  fallbackHtml: string,
-  diag?: DirectiveDiagnosticContext
-): string {
-  const attrs = parseHtmlAttributes(block.attrString, "");
-
-  if (!attrs.is || !attrs.is.trim()) {
-    throw buildError({
-      message: `[Buntic] <${block.tag}> tag requires an "is" attribute.`,
-      hint: `Example: <${block.tag} is="condition">...</${block.tag}>.`,
-      snippet: block.fullMatch,
-      openTag: block.openTag,
-      fallbackHtml,
-      fallbackOffset: block.start,
-      diag,
-    });
-  }
-
-  if (block.tag === "if") {
-    const matchers = parseAndValidateMatchers(attrs, block, fallbackHtml, diag);
-    const val = evalDirectiveExpr(
-      attrs.is,
-      context,
-      block.fullMatch,
-      block.openTag,
-      fallbackHtml,
-      block.start,
-      diag
-    );
-    const passed = matchers.hasMatcher ? matchesValue(val, matchers) : isTruthy(val);
-
-    const { body, subBlocks } = splitDirectSubBlocks(
-      block.inner,
-      ["else"],
-      NESTED_DIRECTIVE_SCOPES
-    );
-    const elseBlock = subBlocks[0];
-    const chosen = passed ? body.trim() : (elseBlock ? elseBlock.inner.trim() : "");
-    return chosen ? resolveConditionals(chosen, context, diag) : "";
-  }
-
-  if (block.tag === "unless") {
-    const matchers = parseAndValidateMatchers(attrs, block, fallbackHtml, diag);
-    const val = evalDirectiveExpr(
-      attrs.is,
-      context,
-      block.fullMatch,
-      block.openTag,
-      fallbackHtml,
-      block.start,
-      diag
-    );
-    const condition = matchers.hasMatcher ? matchesValue(val, matchers) : isTruthy(val);
-    const chosen = !condition ? block.inner.trim() : "";
-    return chosen ? resolveConditionals(chosen, context, diag) : "";
-  }
-
-  // <match is="...">
-  const { subBlocks } = splitDirectSubBlocks(
-    block.inner,
-    ["case", "else", "none", "default"],
-    NESTED_DIRECTIVE_SCOPES
-  );
-
-  const cases: Array<{ block: TemplateBlock; matchers: ParsedValueMatchers }> = [];
-  let elseBlock: TemplateBlock | undefined;
-  let noneBlock: TemplateBlock | undefined;
-  let defaultBlock: TemplateBlock | undefined;
-
-  // Validate all <case> directives upfront so template errors are always caught
-  for (const sub of subBlocks) {
-    if (sub.tag === "case") {
-      const caseAttrs = parseHtmlAttributes(sub.attrString, "");
-      const matchers = parseAndValidateMatchers(caseAttrs, sub, block.inner, diag);
-      if (!matchers.hasMatcher) {
-        throw buildError({
-          message: `[Buntic] <case> tag inside <match> requires a value matcher attribute.`,
-          hint: `Specify one of: string="...", number="...", boolean="true|false", or min="..." / max="...".`,
-          snippet: sub.fullMatch,
-          openTag: sub.openTag,
-          fallbackHtml: block.inner,
-          fallbackOffset: sub.start,
-          diag,
-        });
-      }
-      cases.push({ block: sub, matchers });
-    } else if (sub.tag === "else" && !elseBlock) {
-      elseBlock = sub;
-    } else if (sub.tag === "none" && !noneBlock) {
-      noneBlock = sub;
-    } else if (sub.tag === "default" && !defaultBlock) {
-      defaultBlock = sub;
-    }
-  }
-
-  const val = evalDirectiveExpr(
-    attrs.is,
-    context,
-    block.fullMatch,
-    block.openTag,
-    fallbackHtml,
-    block.start,
-    diag
-  );
-
-  let chosen = "";
-  if (val === undefined || val === null) {
-    const fallback = elseBlock ?? defaultBlock;
-    chosen = fallback ? fallback.inner.trim() : "";
-  } else {
-    let matched: TemplateBlock | undefined;
-    for (const c of cases) {
-      if (matchesValue(val, c.matchers)) {
-        matched = c.block;
-        break;
-      }
-    }
-    if (matched) {
-      chosen = matched.inner.trim();
-    } else {
-      const fallback = noneBlock ?? defaultBlock;
-      chosen = fallback ? fallback.inner.trim() : "";
-    }
-  }
-
-  return chosen ? resolveConditionals(chosen, context, diag) : "";
 }
 
 /**
- * Resolves all decision directives in `html`:
- * 1. Block directives: `<if>`, `<unless>`, `<match>` (with balanced nesting)
- * 2. Self-closing elements with conditional attribute: `<tag ... if="expr" ... />`
- * 3. Paired elements with conditional attribute: `<tag ... if="expr" ...>...</tag>`
+ * Trims leading and trailing whitespace-only text edges from a branch's child node list.
+ */
+export function trimBranchNodes(nodes: TemplateNode[]): TemplateNode[] {
+  const result = nodes.map((n) => (n.type === "text" ? { ...n } : n));
+
+  while (result.length > 0 && result[0].type === "text") {
+    const trimmed = result[0].value.trimStart();
+    if (trimmed === "") {
+      result.shift();
+    } else {
+      result[0].value = trimmed;
+      break;
+    }
+  }
+
+  while (result.length > 0 && result[result.length - 1].type === "text") {
+    const last = result[result.length - 1] as { type: "text"; value: string; start: number; end: number };
+    const trimmed = last.value.trimEnd();
+    if (trimmed === "") {
+      result.pop();
+    } else {
+      last.value = trimmed;
+      break;
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Evaluates a conditional `if="..."` attribute on an ElementNode.
+ * Removes the `if` attribute when kept. Returns `false` if the element should be omitted.
+ */
+export function evaluateConditionalAttr(
+  node: ElementNode,
+  context: Record<string, unknown>,
+  fallbackHtml: string,
+  diag?: DirectiveDiagnosticContext
+): boolean {
+  const ifAttr = findAttr(node, "if");
+  if (!ifAttr) return true;
+
+  const expr = ifAttr.value.trim();
+  const val = evalDirectiveExpr(expr, context, node, fallbackHtml, diag);
+  removeAttr(node, "if");
+  return isTruthy(val);
+}
+
+/**
+ * Evaluates a decision block ElementNode (`<if>`, `<unless>`, `<match>`) and returns
+ * the winning branch's child nodes (not yet recursively evaluated).
+ */
+export function evaluateDecisionElement(
+  node: ElementNode,
+  context: Record<string, unknown>,
+  fallbackHtml: string,
+  diag?: DirectiveDiagnosticContext
+): TemplateNode[] {
+  const attrs = attrsToRecord(node, "");
+  const { snippet, openTag } = getNodeSourceSlice(fallbackHtml, node);
+
+  if (!attrs.is || !attrs.is.trim()) {
+    throw buildError({
+      message: `[Buntic] <${node.tagLower}> tag requires an "is" attribute.`,
+      hint: `Example: <${node.tagLower} is="condition">...</${node.tagLower}>.`,
+      snippet,
+      openTag,
+      fallbackHtml,
+      fallbackOffset: node.start,
+      diag,
+    });
+  }
+
+  if (node.tagLower === "if") {
+    const matchers = parseAndValidateMatchers(attrs, node, fallbackHtml, diag);
+    const val = evalDirectiveExpr(attrs.is, context, node, fallbackHtml, diag);
+    const passed = matchers.hasMatcher ? matchesValue(val, matchers) : isTruthy(val);
+
+    const bodyNodes: TemplateNode[] = [];
+    let elseNode: ElementNode | undefined;
+    for (const child of node.children) {
+      if (child.type === "element" && child.tagLower === "else" && !elseNode) {
+        elseNode = child;
+      } else {
+        bodyNodes.push(child);
+      }
+    }
+
+    return passed
+      ? trimBranchNodes(bodyNodes)
+      : elseNode
+        ? trimBranchNodes(elseNode.children)
+        : [];
+  }
+
+  if (node.tagLower === "unless") {
+    const matchers = parseAndValidateMatchers(attrs, node, fallbackHtml, diag);
+    const val = evalDirectiveExpr(attrs.is, context, node, fallbackHtml, diag);
+    const condition = matchers.hasMatcher ? matchesValue(val, matchers) : isTruthy(val);
+    return !condition ? trimBranchNodes(node.children) : [];
+  }
+
+  // <match is="...">
+  const cases: Array<{ node: ElementNode; matchers: ParsedValueMatchers }> = [];
+  let elseNode: ElementNode | undefined;
+  let noneNode: ElementNode | undefined;
+  let defaultNode: ElementNode | undefined;
+
+  // Validate all direct <case> directives upfront so template errors are always caught
+  for (const child of node.children) {
+    if (child.type !== "element") continue;
+    if (child.tagLower === "case") {
+      const caseAttrs = attrsToRecord(child, "");
+      const matchers = parseAndValidateMatchers(caseAttrs, child, fallbackHtml, diag);
+      if (!matchers.hasMatcher) {
+        const caseSlice = getNodeSourceSlice(fallbackHtml, child);
+        throw buildError({
+          message: `[Buntic] <case> tag inside <match> requires a value matcher attribute.`,
+          hint: `Specify one of: string="...", number="...", boolean="true|false", or min="..." / max="...".`,
+          snippet: caseSlice.snippet,
+          openTag: caseSlice.openTag,
+          fallbackHtml,
+          fallbackOffset: child.start,
+          diag,
+        });
+      }
+      cases.push({ node: child, matchers });
+    } else if (child.tagLower === "else" && !elseNode) {
+      elseNode = child;
+    } else if (child.tagLower === "none" && !noneNode) {
+      noneNode = child;
+    } else if (child.tagLower === "default" && !defaultNode) {
+      defaultNode = child;
+    }
+  }
+
+  const val = evalDirectiveExpr(attrs.is, context, node, fallbackHtml, diag);
+
+  if (val === undefined || val === null) {
+    const fallback = elseNode ?? defaultNode;
+    return fallback ? trimBranchNodes(fallback.children) : [];
+  }
+
+  for (const c of cases) {
+    if (matchesValue(val, c.matchers)) {
+      return trimBranchNodes(c.node.children);
+    }
+  }
+
+  const fallback = noneNode ?? defaultNode;
+  return fallback ? trimBranchNodes(fallback.children) : [];
+}
+
+/**
+ * Resolves all decision blocks (`<if>`, `<unless>`, `<match>`) and conditional `if="..."`
+ * attributes across an AST node array.
+ */
+export function resolveConditionalsNodes(
+  nodes: TemplateNode[],
+  context: Record<string, unknown>,
+  fallbackHtml: string,
+  diag?: DirectiveDiagnosticContext
+): TemplateNode[] {
+  const output: TemplateNode[] = [];
+
+  for (const node of nodes) {
+    if (node.type !== "element") {
+      output.push(node);
+      continue;
+    }
+
+    if (node.tagLower === "if" || node.tagLower === "unless" || node.tagLower === "match") {
+      const chosen = evaluateDecisionElement(node, context, fallbackHtml, diag);
+      if (chosen.length > 0) {
+        output.push(...resolveConditionalsNodes(chosen, context, fallbackHtml, diag));
+      }
+      continue;
+    }
+
+    if (!evaluateConditionalAttr(node, context, fallbackHtml, diag)) {
+      continue;
+    }
+
+    if (node.children.length > 0) {
+      node.children = resolveConditionalsNodes(node.children, context, fallbackHtml, diag);
+    }
+    output.push(node);
+  }
+
+  return output;
+}
+
+/**
+ * Resolves all decision directives in `html` using the unified balanced HTML AST.
  */
 export function resolveConditionals(
   html: string,
   context: Record<string, unknown>,
   diag?: DirectiveDiagnosticContext
 ): string {
-  // 1. Balanced top-level block directives: <if>, <unless>, <match>
-  const topBlocks = findTopLevelBlocks(html, ["if", "unless", "match"]);
-  let res = html;
-
-  if (topBlocks.length > 0) {
-    let rebuilt = "";
-    let cursor = 0;
-    for (const block of topBlocks) {
-      rebuilt += html.slice(cursor, block.start);
-      rebuilt += evaluateDecisionBlock(block, context, html, diag);
-      cursor = block.end;
-    }
-    rebuilt += html.slice(cursor);
-    res = rebuilt;
-  }
-
-  // 2. Self-closing elements with conditional `if="..."` attribute
-  res = res.replace(
-    /<([a-zA-Z0-9_-]+)((?:\s+(?:[^>"']|"[^"]*"|'[^']*')*?)?)\s+if=(?:"([^"]+)"|'([^']+)')((?:\s+(?:[^>"']|"[^"]*"|'[^']*')*)?)\s*\/>/gi,
-    (fullMatch, tag, before, exprDouble, exprSingle, after, offset) => {
-      const expr = (exprDouble ?? exprSingle ?? "").trim();
-      const val = evalDirectiveExpr(expr, context, fullMatch, fullMatch, res, offset, diag);
-      if (!isTruthy(val)) return "";
-      const attrs = `${before ?? ""} ${after ?? ""}`.trim().replace(/\s+/g, " ");
-      return attrs ? `<${tag} ${attrs} />` : `<${tag} />`;
-    }
-  );
-
-  // 3. Paired elements with conditional `if="..."` attribute
-  res = res.replace(
-    /<([a-zA-Z0-9_-]+)((?:\s+(?:[^>"']|"[^"]*"|'[^']*')*?)?)\s+if=(?:"([^"]+)"|'([^']+)')((?:\s+(?:[^>"']|"[^"]*"|'[^']*')*)?)>([\s\S]*?)<\/\1>/gi,
-    (fullMatch, tag, before, exprDouble, exprSingle, after, content, offset) => {
-      const expr = (exprDouble ?? exprSingle ?? "").trim();
-      const closeLen = tag.length + 3; // </tag>
-      const openTag = fullMatch.slice(0, fullMatch.length - content.length - closeLen);
-      const val = evalDirectiveExpr(expr, context, fullMatch, openTag, res, offset, diag);
-      if (!isTruthy(val)) return "";
-      const attrs = `${before ?? ""} ${after ?? ""}`.trim().replace(/\s+/g, " ");
-      return attrs ? `<${tag} ${attrs}>${content}</${tag}>` : `<${tag}>${content}</${tag}>`;
-    }
-  );
-
-  return res;
+  const ast = parseHtmlAst(html);
+  const resolved = resolveConditionalsNodes(ast, context, html, diag);
+  return serializeHtmlAst(resolved);
 }
 
+const INTERPOLATION_REGEX = /\{\{\s*([a-zA-Z0-9_.-]+)(?:\s*\?\?\s*["']([^"']*)["'])?\s*\}\}/g;
+
 export function interpolateTemplate(html: string, context: Record<string, unknown>): string {
-  return html.replace(
-    /\{\{\s*([a-zA-Z0-9_.-]+)(?:\s*\?\?\s*["']([^"']*)["'])?\s*\}\}/g,
-    (match, key, fallback) => {
-      const trimmed = key.trim();
-      const val = getNestedValue(context, trimmed);
-      if (val !== undefined && val !== null) return String(val);
-      if (fallback !== undefined) return fallback;
-      return match;
+  return html.replace(INTERPOLATION_REGEX, (match, key, fallback) => {
+    const trimmed = key.trim();
+    const val = getNestedValue(context, trimmed);
+    if (val !== undefined && val !== null) return String(val);
+    if (fallback !== undefined) return fallback;
+    return match;
+  });
+}
+
+/**
+ * Extracts top-level variable names referenced via `{{ var }}` or directive expressions
+ * (`if`, `is`, `in`) in a template AST, used to avoid auto-forwarding explicitly consumed props.
+ */
+export function extractReferencedVars(nodes: TemplateNode[]): Set<string> {
+  const vars = new Set<string>();
+
+  const scanText = (text: string): void => {
+    let m: RegExpExecArray | null;
+    INTERPOLATION_REGEX.lastIndex = 0;
+    while ((m = INTERPOLATION_REGEX.exec(text)) !== null) {
+      const rootKey = m[1].trim().split(".")[0];
+      if (rootKey) vars.add(rootKey);
     }
-  );
+  };
+
+  const scanExprIdentifiers = (expr: string): void => {
+    const idRegex = /\b([a-zA-Z_][a-zA-Z0-9_-]*)\b/g;
+    let m: RegExpExecArray | null;
+    while ((m = idRegex.exec(expr)) !== null) {
+      const id = m[1];
+      if (id !== "true" && id !== "false" && id !== "null" && id !== "undefined") {
+        vars.add(id);
+      }
+    }
+  };
+
+  const visit = (list: TemplateNode[]): void => {
+    for (const node of list) {
+      if (node.type === "text") {
+        scanText(node.value);
+      } else if (node.type === "element") {
+        for (const attr of node.attrs) {
+          if (attr.hasValue) {
+            scanText(attr.value);
+            const lower = attr.name.toLowerCase();
+            if (
+              lower === "if" ||
+              ((node.tagLower === "if" || node.tagLower === "unless" || node.tagLower === "match") &&
+                lower === "is") ||
+              (node.tagLower === "each" && lower === "in")
+            ) {
+              scanExprIdentifiers(attr.value);
+            }
+          }
+        }
+        if (node.rawContent !== undefined) {
+          scanText(node.rawContent);
+        }
+        if (node.children.length > 0) {
+          visit(node.children);
+        }
+      }
+    }
+  };
+
+  visit(nodes);
+  return vars;
 }

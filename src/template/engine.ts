@@ -1,21 +1,64 @@
 import { existsSync } from "node:fs";
 import { extname, relative } from "node:path";
 import type { ResolvedConfig } from "../types.ts";
-import { parseHtmlAttributes, replaceLiteral } from "../utils/html.ts";
 import { logWarn } from "../utils/logger.ts";
-import { findTopLevelBlocks, splitDirectSubBlocks } from "./block-scanner.ts";
 import { CssDependencyGraph } from "./css-graph.ts";
 import { resolvePageCss } from "./css-resolver.ts";
 import { loadGlobalData, type TemplateContext } from "./data-loader.ts";
-import { interpolateTemplate, getNestedValue, resolveConditionals } from "./directives.ts";
+import {
+  evaluateConditionalAttr,
+  evaluateDecisionElement,
+  extractReferencedVars,
+  getNestedValue,
+  interpolateTemplate,
+  resolveConditionals,
+  trimBranchNodes,
+} from "./directives.ts";
 import { hasScriptWithSrc, resolveWebComponentsInHtml } from "./dsd-renderer.ts";
 import { BunticTemplateError, findSnippetLocation, formatTemplatePath } from "./errors.ts";
+import {
+  attrsToRecord,
+  cloneNodes,
+  getAttr,
+  getNodeSourceSlice,
+  hasAttr,
+  mergeRootAttributes,
+  parseHtmlAst,
+  serializeHtmlAst,
+  walkElements,
+  type ElementNode,
+  type TemplateNode,
+} from "./html-ast.ts";
 import { ScopeRegistry } from "./scoped-css.ts";
-import { attachSiblingCssIfPresent, renderSvgComponent } from "./svg-component.ts";
+import {
+  assertSingleRootNode,
+  attachSiblingCssIfPresent,
+  attachSiblingCssToRootNode,
+  renderSvgComponentNode,
+} from "./svg-component.ts";
 import { VirtualFileSystem } from "./vfs.ts";
 import { filenameToTagName } from "./web-components.ts";
 
 export { hasScriptWithSrc };
+
+export interface SlotContext {
+  defaultNodes: TemplateNode[];
+  namedNodes?: Map<string, TemplateNode[]>;
+}
+
+export interface EvaluationState {
+  context: TemplateContext;
+  currentFile: string;
+  sourceHtml: string;
+  originalSource?: string;
+  depth: number;
+  slots?: SlotContext;
+}
+
+export type TagDirectiveHandler = (
+  node: ElementNode,
+  state: EvaluationState
+) => Promise<TemplateNode[]>;
 
 export class TemplateEngine {
   private config: ResolvedConfig;
@@ -25,12 +68,32 @@ export class TemplateEngine {
   public generatedPageStyles: Map<string, string> = new Map();
   private cachedData: TemplateContext | null = null;
   private warnedUnknownTags: Set<string> = new Set();
+  private tagHandlers: Map<string, TagDirectiveHandler> = new Map();
 
   constructor(config: ResolvedConfig) {
     this.config = config;
     this.vfs = new VirtualFileSystem(this.config.root);
     this.scopeRegistry = new ScopeRegistry();
     this.cssGraph = new CssDependencyGraph(this.config.root);
+    this.registerBuiltInHandlers();
+  }
+
+  /**
+   * Registers a template tag handler on the unified AST evaluator.
+   * New compile-time tags automatically inherit balanced nesting, comment/script/style
+   * isolation, quote-aware attributes, and `if="..."` conditional evaluation.
+   */
+  public registerTagHandler(tagName: string, handler: TagDirectiveHandler): void {
+    this.tagHandlers.set(tagName.toLowerCase(), handler);
+  }
+
+  private registerBuiltInHandlers(): void {
+    this.registerTagHandler("layout", (node, state) => this.handleLayoutNode(node, state));
+    this.registerTagHandler("component", (node, state) => this.handleComponentNode(node, state));
+    this.registerTagHandler("each", (node, state) => this.handleEachNode(node, state));
+    this.registerTagHandler("if", (node, state) => this.handleDecisionNode(node, state));
+    this.registerTagHandler("unless", (node, state) => this.handleDecisionNode(node, state));
+    this.registerTagHandler("match", (node, state) => this.handleDecisionNode(node, state));
   }
 
   public async loadData(): Promise<TemplateContext> {
@@ -93,11 +156,16 @@ export class TemplateEngine {
       });
     }
 
-    let composed = await this.resolveLayout(processedHtml, context, currentFile);
-    composed = await this.resolveEach(composed, context, currentFile);
-    composed = await this.resolveComponents(composed, context, currentFile);
-    composed = this.resolveConditionals(composed, context, currentFile, pageHtml);
-    composed = this.interpolate(composed, context);
+    const ast = parseHtmlAst(processedHtml);
+    const evaluatedNodes = await this.evaluateNodes(ast, {
+      context,
+      currentFile,
+      sourceHtml: processedHtml,
+      originalSource: pageHtml,
+      depth: 0,
+    });
+
+    let composed = serializeHtmlAst(evaluatedNodes);
     composed = await this.resolveWebComponents(composed, context);
     composed = await this.resolveCss(composed, currentFile);
 
@@ -133,8 +201,28 @@ export class TemplateEngine {
       cssGraph: this.cssGraph,
       scopeRegistry: this.scopeRegistry,
       warnedUnknownTags: this.warnedUnknownTags,
-      resolveComponentsFn: (raw, ctx, file) => this.resolveComponents(raw, ctx, file),
+      resolveTemplateFn: (raw, ctx, file) => this.evaluateTemplateFragment(raw, ctx, file),
     });
+  }
+
+  /**
+   * Evaluates a template fragment (used by DSD Web Component templates) through the
+   * unified AST evaluator without treating `<slot>` as a compile-time slot.
+   */
+  public async evaluateTemplateFragment(
+    rawHtml: string,
+    context: TemplateContext,
+    currentFile: string
+  ): Promise<string> {
+    const ast = parseHtmlAst(rawHtml);
+    const evaluated = await this.evaluateNodes(ast, {
+      context,
+      currentFile,
+      sourceHtml: rawHtml,
+      originalSource: rawHtml,
+      depth: 0,
+    });
+    return serializeHtmlAst(evaluated);
   }
 
   public getUnusedWebComponents(): Array<{ tag: string; file: string }> {
@@ -164,27 +252,168 @@ export class TemplateEngine {
     return fallbackHtml;
   }
 
-  private async resolveLayout(html: string, context: TemplateContext, currentFile: string): Promise<string> {
-    const layoutMatch = html.match(/<layout\s+src=["']([^"']+)["'][^>]*>([\s\S]*?)<\/layout>/i);
-    if (!layoutMatch) {
-      return html;
+  private async locateNode(node: ElementNode, state: EvaluationState) {
+    const originalSource =
+      state.originalSource ?? (await this.getOriginalSource(state.currentFile, state.sourceHtml));
+    const { snippet, openTag } = getNodeSourceSlice(state.sourceHtml, node);
+    return findSnippetLocation({
+      source: originalSource,
+      snippet,
+      openTag,
+      fallbackHtml: state.sourceHtml,
+      fallbackOffset: node.start,
+      filePath: state.currentFile || undefined,
+    });
+  }
+
+  /**
+   * Unified recursive AST evaluator: processes `if="..."` conditional attributes,
+   * registered tag directives (`layout`, `component`, `each`, `if`, `unless`, `match`),
+   * active compile-time `<slot>` substitution, and `{{ ... }}` interpolation in a single pass.
+   */
+  private async evaluateNodes(
+    nodes: TemplateNode[],
+    state: EvaluationState
+  ): Promise<TemplateNode[]> {
+    const output: TemplateNode[] = [];
+    const diag = {
+      filePath: state.currentFile || undefined,
+      source: state.originalSource,
+      projectRoot: this.config.root,
+    };
+
+    for (const node of nodes) {
+      if (node.type === "comment" || node.type === "doctype") {
+        output.push(node);
+        continue;
+      }
+
+      if (node.type === "text") {
+        output.push({
+          ...node,
+          value: interpolateTemplate(node.value, state.context),
+        });
+        continue;
+      }
+
+      // ElementNode:
+      // 1. Evaluate conditional `if="..."` attribute before any tag handler
+      if (
+        node.tagLower !== "if" &&
+        node.tagLower !== "unless" &&
+        node.tagLower !== "match" &&
+        hasAttr(node, "if")
+      ) {
+        const keep = evaluateConditionalAttr(node, state.context, state.sourceHtml, diag);
+        if (!keep) {
+          continue;
+        }
+      }
+
+      // 2. Compile-time <slot> substitution when inside a <layout> or <component> frame
+      if (node.tagLower === "slot" && state.slots !== undefined) {
+        const slotResult = await this.handleSlotNode(node, state);
+        output.push(...slotResult);
+        continue;
+      }
+
+      // 3. Registered directive tag handlers
+      const handler = this.tagHandlers.get(node.tagLower);
+      if (handler) {
+        const replaced = await handler(node, state);
+        output.push(...replaced);
+        continue;
+      }
+
+      // 4. Standard HTML / Custom Element: interpolate attributes, rawContent, and recurse children
+      for (const attr of node.attrs) {
+        if (attr.hasValue) {
+          attr.value = interpolateTemplate(attr.value, state.context);
+        }
+      }
+
+      if (node.rawContent !== undefined) {
+        node.rawContent = interpolateTemplate(node.rawContent, state.context);
+      }
+
+      if (node.children.length > 0) {
+        node.children = await this.evaluateNodes(node.children, state);
+      }
+
+      output.push(node);
     }
 
-    const layoutRawSrc = layoutMatch[1];
-    const innerContent = layoutMatch[2];
+    return output;
+  }
 
-    const layoutFilePath = this.resolveFilePath(layoutRawSrc, currentFile, this.config.layoutsDir);
+  private async handleSlotNode(
+    node: ElementNode,
+    state: EvaluationState
+  ): Promise<TemplateNode[]> {
+    const slots = state.slots!;
+    const rawName = getAttr(node, "name");
+    const slotName = rawName ? interpolateTemplate(rawName, state.context).trim() : "";
+
+    if (slotName) {
+      const named = slots.namedNodes?.get(slotName);
+      if (named !== undefined) {
+        return cloneNodes(named);
+      }
+      if (node.children.length > 0) {
+        return this.evaluateNodes(node.children, state);
+      }
+      return [];
+    }
+
+    if (slots.defaultNodes.length > 0) {
+      return cloneNodes(slots.defaultNodes);
+    }
+
+    if (node.children.length > 0) {
+      return this.evaluateNodes(node.children, state);
+    }
+
+    return [];
+  }
+
+  private async handleDecisionNode(
+    node: ElementNode,
+    state: EvaluationState
+  ): Promise<TemplateNode[]> {
+    const diag = {
+      filePath: state.currentFile || undefined,
+      source: state.originalSource,
+      projectRoot: this.config.root,
+    };
+    const chosen = evaluateDecisionElement(node, state.context, state.sourceHtml, diag);
+    if (chosen.length === 0) return [];
+    return this.evaluateNodes(chosen, state);
+  }
+
+  private async handleLayoutNode(
+    node: ElementNode,
+    state: EvaluationState
+  ): Promise<TemplateNode[]> {
+    for (const attr of node.attrs) {
+      if (attr.hasValue) {
+        attr.value = interpolateTemplate(attr.value, state.context);
+      }
+    }
+
+    const layoutRawSrc = getAttr(node, "src");
+    if (!layoutRawSrc) {
+      node.children = await this.evaluateNodes(node.children, state);
+      return [node];
+    }
+
+    const layoutFilePath = this.resolveFilePath(
+      layoutRawSrc,
+      state.currentFile,
+      this.config.layoutsDir
+    );
+
     if (!this.vfs.hasFile(layoutFilePath) && !existsSync(layoutFilePath)) {
-      const originalSource = await this.getOriginalSource(currentFile, html);
-      const openTag = layoutMatch[0].slice(0, layoutMatch[0].indexOf(">") + 1);
-      const location = findSnippetLocation({
-        source: originalSource,
-        snippet: layoutMatch[0],
-        openTag,
-        fallbackHtml: html,
-        fallbackOffset: layoutMatch.index,
-        filePath: currentFile || undefined,
-      });
+      const location = await this.locateNode(node, state);
       const layoutsDirDisplay = formatTemplatePath(this.config.layoutsDir, this.config.root);
       throw new BunticTemplateError({
         message: `[Buntic] Layout not found: "${layoutRawSrc}" at ${layoutFilePath}`,
@@ -196,407 +425,360 @@ export class TemplateEngine {
     }
 
     const layoutTemplate = await this.vfs.readText(layoutFilePath);
+    const layoutAst = parseHtmlAst(layoutTemplate);
 
-    let resolvedInner = await this.resolveEach(innerContent, context, currentFile);
-    resolvedInner = await this.resolveComponents(resolvedInner, context, currentFile);
-
+    // Discover named slots declared in the layout template
     const layoutSlotNames = new Set<string>();
-    const layoutSlotRegex = /<slot\s+name=["']([^"']+)["']/gi;
-    let sm: RegExpExecArray | null;
-    while ((sm = layoutSlotRegex.exec(layoutTemplate)) !== null) {
-      layoutSlotNames.add(sm[1]);
+    walkElements(layoutAst, (el) => {
+      if (el.tagLower === "slot") {
+        const name = getAttr(el, "name");
+        if (name) layoutSlotNames.add(name);
+      }
+    });
+
+    // Evaluate inner page/layout content in the caller's context and file path
+    const evaluatedInner = await this.evaluateNodes(node.children, state);
+
+    // Extract direct child elements targeting named layout slots (safe with nested same-tag elements
+    // and never steals slots nested inside Web Components)
+    const namedNodes = new Map<string, TemplateNode[]>();
+    const defaultRawNodes: TemplateNode[] = [];
+
+    for (const child of evaluatedInner) {
+      if (child.type === "element" && hasAttr(child, "slot")) {
+        const slotName = getAttr(child, "slot") ?? "";
+        if (layoutSlotNames.has(slotName) && !namedNodes.has(slotName)) {
+          namedNodes.set(slotName, trimBranchNodes(child.children));
+          continue;
+        }
+      }
+      defaultRawNodes.push(child);
     }
 
-    const slots = new Map<string, string>();
-    const slotElRegex = /<([a-zA-Z0-9_-]+)\s+[^>]*slot=["']([^"']+)["'][^>]*>([\s\S]*?)<\/\1>/gi;
-    const defaultContent = resolvedInner
-      .replace(slotElRegex, (match, _tag, slotName, content, offset) => {
-        if (layoutSlotNames.has(slotName) && !slots.has(slotName)) {
-          const preceding = resolvedInner.slice(0, offset);
-          const openCustomTags = preceding.match(/<([a-z][a-z0-9]*-[a-z0-9-]*)[^>]*>/gi) || [];
-          const closeCustomTags = preceding.match(/<\/([a-z][a-z0-9]*-[a-z0-9-]*)[^>]*>/gi) || [];
-          if (openCustomTags.length > closeCustomTags.length) {
-            return match;
-          }
+    const defaultNodes = trimBranchNodes(defaultRawNodes);
 
-          slots.set(slotName, content.trim());
-          return "";
-        }
-        return match;
-      })
-      .trim();
-
-    let rendered = layoutTemplate.replace(
-      /<slot\s+name=["']([^"']+)["'][^>]*>([\s\S]*?)<\/slot>/gi,
-      (_match, name, fallback) => slots.get(name) ?? fallback
-    );
-    rendered = rendered.replace(
-      /<slot\s+name=["']([^"']+)["']\s*\/>/gi,
-      (_match, name) => slots.get(name) ?? ""
-    );
-
-    rendered = rendered.replace(/<slot\s*>\s*<\/slot>/gi, () => defaultContent);
-    rendered = rendered.replace(/<slot\s*\/>/gi, () => defaultContent);
-
-    rendered = await this.resolveEach(rendered, context, layoutFilePath);
-    rendered = await this.resolveComponents(rendered, context, layoutFilePath);
-
-    return rendered;
+    return this.evaluateNodes(layoutAst, {
+      context: state.context,
+      currentFile: layoutFilePath,
+      sourceHtml: layoutTemplate,
+      originalSource: layoutTemplate,
+      depth: state.depth + 1,
+      slots: { defaultNodes, namedNodes },
+    });
   }
 
-  public async resolveEach(
-    html: string,
-    context: TemplateContext,
-    currentFile: string,
-    depth = 0
-  ): Promise<string> {
-    if (depth > 10) {
+  private async handleEachNode(
+    node: ElementNode,
+    state: EvaluationState
+  ): Promise<TemplateNode[]> {
+    if (state.depth > 10) {
       console.warn("[Buntic] Maximum <each> recursion depth (10) reached.");
-      return html;
+      return [node];
     }
 
-    const matches = findTopLevelBlocks(html, ["each"]);
+    const attrs = attrsToRecord(node, "");
 
-    if (matches.length === 0) return html;
+    // Separate direct fallback sub-blocks (<else>, <none>, <default>) from loop body
+    const bodyNodes: TemplateNode[] = [];
+    let elseNode: ElementNode | undefined;
+    let noneNode: ElementNode | undefined;
+    let defaultNode: ElementNode | undefined;
 
-    const locateEachItem = async (item: (typeof matches)[number]) => {
-      const originalSource = await this.getOriginalSource(currentFile, html);
-      return findSnippetLocation({
-        source: originalSource,
-        snippet: item.fullMatch,
-        openTag: item.openTag,
-        fallbackHtml: html,
-        fallbackOffset: item.start,
-        filePath: currentFile || undefined,
+    for (const child of node.children) {
+      if (child.type === "element") {
+        if (child.tagLower === "else" && !elseNode) {
+          elseNode = child;
+          continue;
+        }
+        if (child.tagLower === "none" && !noneNode) {
+          noneNode = child;
+          continue;
+        }
+        if (child.tagLower === "default" && !defaultNode) {
+          defaultNode = child;
+          continue;
+        }
+      }
+      bodyNodes.push(child);
+    }
+
+    const renderFallback = async (fallbackNode: ElementNode): Promise<TemplateNode[]> => {
+      const trimmed = trimBranchNodes(cloneNodes(fallbackNode.children));
+      if (trimmed.length === 0) return [];
+      return this.evaluateNodes(trimmed, {
+        ...state,
+        depth: state.depth + 1,
       });
     };
 
-    const originalSourceForFile =
-      currentFile && (this.vfs.hasFile(currentFile) || existsSync(currentFile))
-        ? await this.getOriginalSource(currentFile, html)
-        : undefined;
+    let items: unknown;
+    let resolvedFilePath: string | undefined;
 
-    const renderFallbackBlock = async (content: string): Promise<string> => {
-      const trimmed = content.trim();
-      if (!trimmed) return "";
-      let rendered = await this.resolveEach(trimmed, context, currentFile, depth + 1);
-      rendered = await this.resolveComponents(rendered, context, currentFile, depth + 1);
-      rendered = this.resolveConditionals(rendered, context, currentFile, originalSourceForFile);
-      rendered = this.interpolate(rendered, context);
-      return rendered;
-    };
+    if (attrs.src) {
+      const srcVal = interpolateTemplate(attrs.src, state.context);
+      const filePath = this.resolveFilePath(srcVal, state.currentFile, this.config.dataDir);
+      resolvedFilePath = filePath;
 
-    let result = html;
-    for (const item of matches) {
-      const attrs = parseHtmlAttributes(item.attrString);
-      const { body: loopTemplate, subBlocks } = splitDirectSubBlocks(
-        item.inner,
-        ["else", "none", "default"],
-        ["each", "if", "unless", "match"]
-      );
-
-      let elseBlock: (typeof subBlocks)[number] | undefined;
-      let noneBlock: (typeof subBlocks)[number] | undefined;
-      let defaultBlock: (typeof subBlocks)[number] | undefined;
-      for (const sub of subBlocks) {
-        if (sub.tag === "else" && !elseBlock) elseBlock = sub;
-        else if (sub.tag === "none" && !noneBlock) noneBlock = sub;
-        else if (sub.tag === "default" && !defaultBlock) defaultBlock = sub;
-      }
-
-      let items: unknown;
-      let resolvedFilePath: string | undefined;
-
-      if (attrs.src) {
-        const filePath = this.resolveFilePath(attrs.src, currentFile, this.config.dataDir);
-        resolvedFilePath = filePath;
-
-        if (!this.vfs.hasFile(filePath) && !existsSync(filePath)) {
-          const location = await locateEachItem(item);
-          const existsInContext = getNestedValue(context, attrs.src) !== undefined;
-          const dataDirDisplay = formatTemplatePath(this.config.dataDir, this.config.root);
-          let hint: string;
-          if (existsInContext) {
-            hint =
-              `"${attrs.src}" is available in the template context. ` +
-              `Use <each in="${attrs.src}"> to iterate context data, or provide a valid JSON file path (e.g. "${attrs.src}.json").`;
-          } else if (!attrs.src.endsWith(".json")) {
-            hint =
-              `Use <each in="${attrs.src}"> to iterate data from context, ` +
-              `or include the ".json" extension if loading a file from "${dataDirDisplay}" (e.g. <each src="${attrs.src}.json">).`;
-          } else {
-            hint = `Verify that "${attrs.src}" exists in "${dataDirDisplay}" or check the relative path.`;
-          }
-
-          throw new BunticTemplateError({
-            message: `[Buntic] <each> data file not found: "${attrs.src}" at ${filePath}`,
-            location,
-            projectRoot: this.config.root,
-            resolvedTarget: filePath,
-            hint,
-          });
-        }
-
-        try {
-          items = await this.vfs.readJson(filePath);
-        } catch (err: unknown) {
-          const location = await locateEachItem(item);
-          const ext = extname(filePath).toLowerCase();
-          const relResolved = formatTemplatePath(filePath, this.config.root);
-          const existsInContext = getNestedValue(context, attrs.src) !== undefined;
-
-          let hint: string;
-          if (ext && ext !== ".json") {
-            if (existsInContext) {
-              hint =
-                `Resolved file "${relResolved}" has extension "${ext}", not ".json".\n` +
-                `"${attrs.src}" is available in template context — use <each in="${attrs.src}"> or point "src" to a .json file (e.g. <each src="${attrs.src}.json">).`;
-            } else {
-              hint =
-                `Resolved file "${relResolved}" has extension "${ext}", not ".json".\n` +
-                `Use <each in="${attrs.src}"> to iterate data from context, or point "src" to a .json file (e.g. <each src="${attrs.src}.json">).`;
-            }
-          } else {
-            hint = `Check that "${relResolved}" contains valid JSON syntax.`;
-          }
-
-          throw new BunticTemplateError({
-            message: `[Buntic] Failed to parse JSON data file for <each src="${attrs.src}">`,
-            location,
-            projectRoot: this.config.root,
-            resolvedTarget: filePath,
-            cause: err,
-            hint,
-          });
-        }
-      } else if (attrs.in) {
-        items = getNestedValue(context, attrs.in);
-      } else {
-        const location = await locateEachItem(item);
-        throw new BunticTemplateError({
-          message: `[Buntic] <each> tag requires either a "src" or "in" attribute.`,
-          location,
-          projectRoot: this.config.root,
-          hint: `Use <each src="data.json"> for a JSON file or <each in="items"> for a context variable.`,
-        });
-      }
-
-      // Undefined / null context source with explicit <else> or <default> fallback
-      if ((items === undefined || items === null) && (elseBlock || defaultBlock)) {
-        const fallbackContent = (elseBlock ?? defaultBlock)!.inner;
-        const renderedFallback = await renderFallbackBlock(fallbackContent);
-        result = replaceLiteral(result, item.fullMatch, renderedFallback);
-        continue;
-      }
-
-      if (!Array.isArray(items)) {
-        const location = await locateEachItem(item);
-        const receivedType = items === null ? "null" : typeof items;
+      if (!this.vfs.hasFile(filePath) && !existsSync(filePath)) {
+        const location = await this.locateNode(node, state);
+        const existsInContext = getNestedValue(state.context, srcVal) !== undefined;
+        const dataDirDisplay = formatTemplatePath(this.config.dataDir, this.config.root);
         let hint: string;
-        if (attrs.in && items === undefined) {
-          const availableKeys = Object.keys(context).filter((k) => k !== "env");
-          const keysNote =
-            availableKeys.length > 0
-              ? ` Available top-level keys: ${availableKeys.join(", ")}.`
-              : "";
+        if (existsInContext) {
           hint =
-            `Context path "${attrs.in}" is undefined. Check the variable name (page loader data lives under "props.*") or add an <else> / <default> fallback inside <each>.${keysNote}`;
+            `"${srcVal}" is available in the template context. ` +
+            `Use <each in="${srcVal}"> to iterate context data, or provide a valid JSON file path (e.g. "${srcVal}.json").`;
+        } else if (!srcVal.endsWith(".json")) {
+          hint =
+            `Use <each in="${srcVal}"> to iterate data from context, ` +
+            `or include the ".json" extension if loading a file from "${dataDirDisplay}" (e.g. <each src="${srcVal}.json">).`;
         } else {
-          hint = `<each> expects an array, but "${attrs.src || attrs.in}" resolved to ${receivedType}.`;
+          hint = `Verify that "${srcVal}" exists in "${dataDirDisplay}" or check the relative path.`;
         }
 
         throw new BunticTemplateError({
-          message: `[Buntic] <each> source "${attrs.src || attrs.in}" did not resolve to an array (received ${receivedType}).`,
+          message: `[Buntic] <each> data file not found: "${srcVal}" at ${filePath}`,
           location,
           projectRoot: this.config.root,
-          resolvedTarget: resolvedFilePath,
+          resolvedTarget: filePath,
           hint,
         });
       }
 
-      // Empty array with optional <none> or <default> fallback
-      if (items.length === 0) {
-        const fallback = noneBlock ?? defaultBlock;
-        const renderedFallback = fallback ? await renderFallbackBlock(fallback.inner) : "";
-        result = replaceLiteral(result, item.fullMatch, renderedFallback);
-        continue;
-      }
+      try {
+        items = await this.vfs.readJson(filePath);
+      } catch (err: unknown) {
+        const location = await this.locateNode(node, state);
+        const ext = extname(filePath).toLowerCase();
+        const relResolved = formatTemplatePath(filePath, this.config.root);
+        const existsInContext = getNestedValue(state.context, srcVal) !== undefined;
 
-      const renderedItems: string[] = [];
-      for (const entry of items) {
-        let itemContext: TemplateContext = { ...context };
-
-        if (entry && typeof entry === "object" && !Array.isArray(entry)) {
-          itemContext = { ...itemContext, ...(entry as Record<string, unknown>) };
-          if (attrs.as) {
-            itemContext[attrs.as] = entry;
+        let hint: string;
+        if (ext && ext !== ".json") {
+          if (existsInContext) {
+            hint =
+              `Resolved file "${relResolved}" has extension "${ext}", not ".json".\n` +
+              `"${srcVal}" is available in template context — use <each in="${srcVal}"> or point "src" to a .json file (e.g. <each src="${srcVal}.json">).`;
+          } else {
+            hint =
+              `Resolved file "${relResolved}" has extension "${ext}", not ".json".\n` +
+              `Use <each in="${srcVal}"> to iterate data from context, or point "src" to a .json file (e.g. <each src="${srcVal}.json">).`;
           }
         } else {
-          if (attrs.as) {
-            itemContext[attrs.as] = entry;
-          }
-          itemContext.item = entry;
-          itemContext.this = entry;
+          hint = `Check that "${relResolved}" contains valid JSON syntax.`;
         }
 
-        let rendered = await this.resolveEach(loopTemplate, itemContext, currentFile, depth + 1);
-        rendered = await this.resolveComponents(rendered, itemContext, currentFile, depth + 1);
-        rendered = this.resolveConditionals(rendered, itemContext, currentFile, originalSourceForFile);
-        rendered = this.interpolate(rendered, itemContext);
-        renderedItems.push(rendered);
-      }
-
-      result = replaceLiteral(result, item.fullMatch, renderedItems.join("\n"));
-    }
-
-    return result;
-  }
-
-  public async resolveComponents(
-    html: string,
-    context: TemplateContext,
-    currentFile: string,
-    depth = 0
-  ): Promise<string> {
-    if (depth > 10) {
-      console.warn("[Buntic] Maximum component recursion depth (10) reached. Check for circular component includes.");
-      return html;
-    }
-
-    const componentRegex = /<component\s+([^>]+?)(?:\s*\/>|>(.*?)<\/component>)/gis;
-    const matches: Array<{
-      fullMatch: string;
-      openTag: string;
-      children: string;
-      src: string;
-      props: Record<string, string>;
-      index: number;
-    }> = [];
-
-    let match: RegExpExecArray | null;
-    while ((match = componentRegex.exec(html)) !== null) {
-      const props = parseHtmlAttributes(match[1]);
-      if (props.src) {
-        const fullMatch = match[0];
-        const openTagEnd = fullMatch.indexOf(">");
-        matches.push({
-          fullMatch,
-          openTag: openTagEnd !== -1 ? fullMatch.slice(0, openTagEnd + 1) : fullMatch,
-          children: match[2] ? match[2].trim() : "",
-          src: props.src,
-          props,
-          index: match.index,
-        });
-      }
-    }
-
-    if (matches.length === 0) return html;
-
-    let result = html;
-    for (const item of matches) {
-      const compPath = this.resolveFilePath(item.src, currentFile, this.config.componentsDir);
-      if (!this.vfs.hasFile(compPath) && !existsSync(compPath)) {
-        const originalSource = await this.getOriginalSource(currentFile, html);
-        const location = findSnippetLocation({
-          source: originalSource,
-          snippet: item.fullMatch,
-          openTag: item.openTag,
-          fallbackHtml: html,
-          fallbackOffset: item.index,
-          filePath: currentFile || undefined,
-        });
-        const compDirDisplay = formatTemplatePath(this.config.componentsDir, this.config.root);
         throw new BunticTemplateError({
-          message: `[Buntic] Component not found: "${item.src}" at ${compPath}`,
+          message: `[Buntic] Failed to parse JSON data file for <each src="${srcVal}">`,
           location,
           projectRoot: this.config.root,
-          resolvedTarget: compPath,
-          hint: `Check that "${item.src}" exists in "${compDirDisplay}" or verify the relative path in <component src="${item.src}">.`,
+          resolvedTarget: filePath,
+          cause: err,
+          hint,
         });
       }
+    } else if (attrs.in) {
+      items = getNestedValue(state.context, attrs.in);
+    } else {
+      const location = await this.locateNode(node, state);
+      throw new BunticTemplateError({
+        message: `[Buntic] <each> tag requires either a "src" or "in" attribute.`,
+        location,
+        projectRoot: this.config.root,
+        hint: `Use <each src="data.json"> for a JSON file or <each in="items"> for a context variable.`,
+      });
+    }
 
-      const ext = extname(compPath).toLowerCase();
-      if (ext === ".ts" || ext === ".js" || ext === ".tsx" || ext === ".jsx") {
-        const replacement = await this.renderWebComponentAlias({
-          compPath,
-          rawSrc: item.src,
-          props: item.props,
-          children: item.children,
-          context,
-          currentFile,
-          depth,
-          snippet: item.fullMatch,
-          openTag: item.openTag,
-          offset: item.index,
-          sourceHtml: html,
-        });
-        result = replaceLiteral(result, item.fullMatch, replacement);
-        continue;
+    // Undefined / null context source with explicit <else> or <default> fallback
+    if ((items === undefined || items === null) && (elseNode || defaultNode)) {
+      return renderFallback((elseNode ?? defaultNode)!);
+    }
+
+    if (!Array.isArray(items)) {
+      const location = await this.locateNode(node, state);
+      const receivedType = items === null ? "null" : typeof items;
+      let hint: string;
+      if (attrs.in && items === undefined) {
+        const availableKeys = Object.keys(state.context).filter((k) => k !== "env");
+        const keysNote =
+          availableKeys.length > 0
+            ? ` Available top-level keys: ${availableKeys.join(", ")}.`
+            : "";
+        hint =
+          `Context path "${attrs.in}" is undefined. Check the variable name (page loader data lives under "props.*") or add an <else> / <default> fallback inside <each>.${keysNote}`;
+      } else {
+        hint = `<each> expects an array, but "${attrs.src || attrs.in}" resolved to ${receivedType}.`;
       }
 
-      if (ext === ".svg") {
-        const svgContent = await renderSvgComponent({
-          compPath,
-          props: item.props,
-          config: this.config,
-          vfs: this.vfs,
-          cssGraph: this.cssGraph,
-        });
-        result = replaceLiteral(result, item.fullMatch, svgContent);
-        continue;
+      throw new BunticTemplateError({
+        message: `[Buntic] <each> source "${attrs.src || attrs.in}" did not resolve to an array (received ${receivedType}).`,
+        location,
+        projectRoot: this.config.root,
+        resolvedTarget: resolvedFilePath,
+        hint,
+      });
+    }
+
+    // Empty array with optional <none> or <default> fallback
+    if (items.length === 0) {
+      const fallback = noneNode ?? defaultNode;
+      return fallback ? renderFallback(fallback) : [];
+    }
+
+    const output: TemplateNode[] = [];
+    for (let idx = 0; idx < items.length; idx++) {
+      const entry = items[idx];
+      let itemContext: TemplateContext = { ...state.context };
+
+      if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+        itemContext = { ...itemContext, ...(entry as Record<string, unknown>) };
+        if (attrs.as) {
+          itemContext[attrs.as] = entry;
+        }
+      } else {
+        if (attrs.as) {
+          itemContext[attrs.as] = entry;
+        }
+        itemContext.item = entry;
+        itemContext.this = entry;
       }
 
-      const rawCompTemplate = await this.vfs.readText(compPath);
-      let compTemplate = await attachSiblingCssIfPresent({
-        templateHtml: rawCompTemplate,
-        templatePath: compPath,
-        siblingCssPath: compPath.replace(/\.html$/, ".css"),
-        kindLabel: "Component",
+      const renderedItemNodes = await this.evaluateNodes(cloneNodes(bodyNodes), {
+        ...state,
+        context: itemContext,
+        depth: state.depth + 1,
+      });
+
+      if (idx > 0) {
+        output.push({ type: "text", value: "\n", start: -1, end: -1 });
+      }
+      output.push(...renderedItemNodes);
+    }
+
+    return output;
+  }
+
+  private async handleComponentNode(
+    node: ElementNode,
+    state: EvaluationState
+  ): Promise<TemplateNode[]> {
+    if (state.depth > 10) {
+      console.warn(
+        "[Buntic] Maximum component recursion depth (10) reached. Check for circular component includes."
+      );
+      return [node];
+    }
+
+    // Interpolate caller attributes on <component ...> in the caller's context
+    for (const attr of node.attrs) {
+      if (attr.hasValue) {
+        attr.value = interpolateTemplate(attr.value, state.context);
+      }
+    }
+
+    const props = attrsToRecord(node);
+    const rawSrc = props.src;
+    if (!rawSrc) {
+      node.children = await this.evaluateNodes(node.children, state);
+      return [node];
+    }
+
+    const compPath = this.resolveFilePath(rawSrc, state.currentFile, this.config.componentsDir);
+    if (!this.vfs.hasFile(compPath) && !existsSync(compPath)) {
+      const location = await this.locateNode(node, state);
+      const compDirDisplay = formatTemplatePath(this.config.componentsDir, this.config.root);
+      throw new BunticTemplateError({
+        message: `[Buntic] Component not found: "${rawSrc}" at ${compPath}`,
+        location,
+        projectRoot: this.config.root,
+        resolvedTarget: compPath,
+        hint: `Check that "${rawSrc}" exists in "${compDirDisplay}" or verify the relative path in <component src="${rawSrc}">.`,
+      });
+    }
+
+    const ext = extname(compPath).toLowerCase();
+
+    // 1. Web Component alias (.ts/.js/.tsx/.jsx)
+    if (ext === ".ts" || ext === ".js" || ext === ".tsx" || ext === ".jsx") {
+      const customEl = await this.renderWebComponentAliasNode(node, compPath, rawSrc, state);
+      return [customEl];
+    }
+
+    // 2. Inline SVG Component (.svg)
+    if (ext === ".svg") {
+      const svgRoot = await renderSvgComponentNode({
+        compPath,
+        incomingAttrs: node.attrs,
         config: this.config,
         vfs: this.vfs,
         cssGraph: this.cssGraph,
       });
-
-      const compContext = { ...context, ...item.props };
-      compTemplate = compTemplate.replace(/<slot\s*>\s*<\/slot>/gi, () => item.children);
-      compTemplate = compTemplate.replace(/<slot\s*\/>/gi, () => item.children);
-      compTemplate = this.resolveConditionals(compTemplate, compContext, compPath, rawCompTemplate);
-      compTemplate = this.interpolate(compTemplate, compContext);
-      compTemplate = await this.resolveComponents(compTemplate, compContext, compPath, depth + 1);
-
-      result = replaceLiteral(result, item.fullMatch, compTemplate);
+      return [svgRoot];
     }
 
-    return result;
+    // 3. Static HTML Component (.html)
+    const rawCompTemplate = await this.vfs.readText(compPath);
+    const compAst = parseHtmlAst(rawCompTemplate);
+
+    // Enforce strict single root element for HTML components
+    const rootNode = assertSingleRootNode({
+      nodes: compAst,
+      templatePath: compPath,
+      rawSource: rawCompTemplate,
+      projectRoot: this.config.root,
+      kindLabel: "Component",
+    });
+
+    // Attach co-located sibling .css as leading <style scoped> inside root
+    await attachSiblingCssToRootNode({
+      rootNode,
+      siblingCssPath: compPath.replace(/\.html$/i, ".css"),
+      vfs: this.vfs,
+      cssGraph: this.cssGraph,
+    });
+
+    // Detect variables explicitly referenced by the component before slot substitution
+    const usedVars = extractReferencedVars(compAst);
+
+    // Evaluate caller's slot children in caller's context and file path
+    const evaluatedChildren =
+      node.children.length > 0
+        ? trimBranchNodes(
+            await this.evaluateNodes(node.children, {
+              ...state,
+              depth: state.depth + 1,
+            })
+          )
+        : [];
+
+    const compContext: TemplateContext = { ...state.context, ...props };
+
+    const evaluatedCompNodes = await this.evaluateNodes(compAst, {
+      context: compContext,
+      currentFile: compPath,
+      sourceHtml: rawCompTemplate,
+      originalSource: rawCompTemplate,
+      depth: state.depth + 1,
+      slots: { defaultNodes: evaluatedChildren },
+    });
+
+    // Merge forwarded HTML attributes (class, style, id, role, data-*, aria-*) onto root
+    const evaluatedRoot = evaluatedCompNodes.find(
+      (n): n is ElementNode => n.type === "element"
+    );
+    if (evaluatedRoot) {
+      mergeRootAttributes(evaluatedRoot, node.attrs, "html", usedVars);
+    }
+
+    return evaluatedCompNodes;
   }
 
-  private async renderWebComponentAlias(options: {
-    compPath: string;
-    rawSrc: string;
-    props: Record<string, string>;
-    children: string;
-    context: TemplateContext;
-    currentFile: string;
-    depth: number;
-    snippet?: string;
-    openTag?: string;
-    offset?: number;
-    sourceHtml?: string;
-  }): Promise<string> {
-    const {
-      compPath,
-      rawSrc,
-      props,
-      children,
-      context,
-      currentFile,
-      depth,
-      snippet,
-      openTag,
-      offset,
-      sourceHtml,
-    } = options;
-
+  private async renderWebComponentAliasNode(
+    node: ElementNode,
+    compPath: string,
+    rawSrc: string,
+    state: EvaluationState
+  ): Promise<ElementNode> {
     let tag: string | undefined = this.vfs.registry.getTagsForFile(compPath)[0];
     if (!tag) {
       let code: string | undefined;
@@ -613,15 +795,7 @@ export class TemplateEngine {
     }
 
     if (!tag) {
-      const originalSource = await this.getOriginalSource(currentFile, sourceHtml || "");
-      const location = findSnippetLocation({
-        source: originalSource,
-        snippet: snippet || "",
-        openTag,
-        fallbackHtml: sourceHtml,
-        fallbackOffset: offset,
-        filePath: currentFile || undefined,
-      });
+      const location = await this.locateNode(node, state);
       throw new BunticTemplateError({
         message:
           `[Buntic] Could not determine Custom Element tag name for Web Component file "${rawSrc}". ` +
@@ -632,22 +806,70 @@ export class TemplateEngine {
       });
     }
 
-    const attrEntries = Object.entries(props).filter(([k]) => k !== "src");
-    const attrString =
-      attrEntries.length > 0
-        ? " " + attrEntries.map(([k, v]) => `${k}="${v}"`).join(" ")
-        : "";
+    const forwardedAttrs = node.attrs
+      .filter((a) => a.name.toLowerCase() !== "src")
+      .map((a) => ({ ...a }));
 
-    let innerChildren = children;
-    if (innerChildren) {
-      innerChildren = await this.resolveComponents(innerChildren, context, currentFile, depth + 1);
-      innerChildren = this.resolveConditionals(innerChildren, context, currentFile, sourceHtml);
-      innerChildren = this.interpolate(innerChildren, context);
-    }
+    const evaluatedChildren =
+      node.children.length > 0
+        ? trimBranchNodes(
+            await this.evaluateNodes(node.children, {
+              ...state,
+              depth: state.depth + 1,
+            })
+          )
+        : [];
 
-    return innerChildren
-      ? `<${tag}${attrString}>${innerChildren}</${tag}>`
-      : `<${tag}${attrString}></${tag}>`;
+    return {
+      type: "element",
+      tag,
+      tagLower: tag.toLowerCase(),
+      attrs: forwardedAttrs,
+      selfClosing: false,
+      isVoid: false,
+      children: evaluatedChildren,
+      start: node.start,
+      openTagEnd: node.openTagEnd,
+      end: node.end,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Public Backwards-Compatible Helpers
+  // ---------------------------------------------------------------------------
+
+  public async resolveEach(
+    html: string,
+    context: TemplateContext,
+    currentFile: string,
+    depth = 0
+  ): Promise<string> {
+    const ast = parseHtmlAst(html);
+    const evaluated = await this.evaluateNodes(ast, {
+      context,
+      currentFile,
+      sourceHtml: html,
+      originalSource: await this.getOriginalSource(currentFile, html),
+      depth,
+    });
+    return serializeHtmlAst(evaluated);
+  }
+
+  public async resolveComponents(
+    html: string,
+    context: TemplateContext,
+    currentFile: string,
+    depth = 0
+  ): Promise<string> {
+    const ast = parseHtmlAst(html);
+    const evaluated = await this.evaluateNodes(ast, {
+      context,
+      currentFile,
+      sourceHtml: html,
+      originalSource: await this.getOriginalSource(currentFile, html),
+      depth,
+    });
+    return serializeHtmlAst(evaluated);
   }
 
   public resolveConditionals(

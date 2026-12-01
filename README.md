@@ -17,7 +17,7 @@ Sin extensiones de archivo propietarias, sin `node_modules` de cientos de megaby
 - 🔍 **Suite SEO Out-of-the-Box:** Componente `<seo>`, generación dinámica de `sitemap.xml`, `robots.txt` configurable y feeds RSS 2.0 y Atom 1.0.
 - 📱 **Tarjetas Sociales Automáticas:** Generación de tarjetas OpenGraph y Twitter Cards a tamaño estándar 1200x630 WebP a partir de imágenes locales o remotas en S3/OCI.
 - 🚀 **Enrutamiento Dinámico, SQL y Redis:** Parámetros en rutas (`pages/[slug].html`), loaders `.data.ts`, integración directa con SQLite, PostgreSQL y Redis, y paginación declarativa.
-- 📑 **Plantillas Declarativas y Control de Flujo:** Usa `<layout>`, `<slot>`, `<each>`, `<if>`, `<unless>` y `<match>`/`<case>` directamente en HTML estándar, con expresiones seguras sin `eval`, atributos tipados/rango (`string`, `number`, `boolean`, `min`, `max`), fallbacks uniformes (`<else>`, `<none>`, `<default>`) y reportes de error con archivo, línea exacta, *code frame* y sugerencias.
+- 📑 **Plantillas Declarativas sobre Mini-AST Unificado:** Usa `<layout>`, `<component>`, `<slot>`, `<each>`, `<if>`, `<unless>` y `<match>`/`<case>` con anidamiento balanceado a cualquier profundidad, fusión automática de clases y atributos en componentes (`.html`, `.svg` y Web Components con `<template>` raíz opcional), expresiones seguras sin `eval` y reportes de error `BunticTemplateError` con archivo, línea exacta y *code frame*.
 - 🧩 **Componentes SVG Nativos:** Inclusión inline con `<component src="...svg" />`, passthrough de atributos (`class`, `width`, `aria-*`), `<style scoped>`, CSS hermano co-ubicado (`.svg` + `.css`) y compatibilidad con DSD.
 - 🎨 **Estilos Scoped Nativos:** Escribe `<style scoped>` dentro de cualquier elemento con sintaxis `&` o `:host`, deduplicación automática y cero FOUC.
 - 🔄 **Live-Reload Integrado:** Servidor de desarrollo con WebSockets nativos y recarga en caliente automática.
@@ -48,6 +48,11 @@ buntic dev
 `buntic init` genera un proyecto limpio **sin `package.json` ni `node_modules`**, incluyendo:
 - `tsconfig.json` y definiciones de tipos locales en `.buntic/types/` (autocompletado completo para `import { defineConfig } from "buntic"` sin instalar dependencias en el proyecto).
 - La skill de Buntic para agentes de IA en `.agents/skills/buntic/` (omitible con `--no-skills`).
+
+Cuando actualices tu versión global de Buntic, sincroniza la skill oficial y los tipos de un proyecto existente con:
+```bash
+buntic update
+```
 
 ### 2. Ejecución directa con `bunx`
 ```bash

@@ -47,12 +47,38 @@ components/
 ```
 
 ### 1. Estructura HTML (`components/counter-button.html`):
+Puedes escribir el HTML del Shadow DOM directamente (raíz `<template>` implícita) o envolverlo en un **`<template>` raíz opcional** cuando quieras declarar clases, estilos inline o atributos por defecto sobre el elemento host `<counter-button>` (o personalizar atributos DSD como `shadowrootdelegatesfocus`):
+
 ```html
+<!-- Forma 1: Raíz <template> implícita -->
 <div class="counter-box">
   <h4><slot name="title">Contador</slot></h4>
   <button id="btn">Clicks: <span id="num">0</span></button>
 </div>
+
+<!-- Forma 2: Raíz <template> explícita con fusión de clases/atributos al host -->
+<template class="counter-host" data-theme="dark">
+  <style scoped>
+    /* Directo bajo <template>, "&" compila a ":host" (y "&.active" -> ":host(.active)") */
+    & { display: block; }
+    &:hover { opacity: 0.95; }
+  </style>
+  <div class="counter-box">
+    <h4><slot name="title">Contador</slot></h4>
+    <button id="btn">Clicks: <span id="num">0</span></button>
+  </div>
+</template>
 ```
+
+Con la Forma 2, al invocar `<component src="../components/counter-button.ts" class="extra" />` o `<counter-button class="extra"></counter-button>`, Buntic fusiona automáticamente las clases y atributos en el host:
+```html
+<counter-button class="counter-host extra" data-theme="dark">
+  <template shadowrootmode="open">...</template>
+</counter-button>
+```
+
+> [!NOTE]
+> Si declaras `<template>` en el nivel superior del archivo `.html` del Web Component, debe ser el **único elemento raíz** del archivo (añadir etiquetas hermanas fuera de `<template>` lanzará un `BunticTemplateError`). Si omites `<template>`, todo el archivo se trata como contenido dentro de un `<template shadowrootmode="open">` implícito.
 
 ### 2. Estilos Encapsulados (`components/counter-button.css`):
 ```css

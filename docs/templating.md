@@ -98,6 +98,14 @@ Buntic unifica la inclusión de fragmentos HTML, Web Components y gráficos vect
 ```
 
 ### 2.1 Componentes HTML Estáticos (`components/card.html`):
+Todos los componentes `.html` y `.svg` deben tener **un único elemento raíz** (si contienen 0 o múltiples elementos raíz en nivel superior, Buntic lanza un `BunticTemplateError` claro con línea exacta).
+
+Los componentes pueden **anidarse a cualquier profundidad** (`<component>` dentro de `<component>`, con `<style scoped>` arriba o debajo de `<slot>`). Además, Buntic fusiona automáticamente ciertos atributos HTML globales sobre el elemento raíz del componente:
+- **`class`**: se combina y deduplica (clases base del componente + clases del llamador + clases scoped `bs-*`).
+- **`style`**: se concatena limpiamente (`styleBase; styleLlamador`).
+- **`id`, `role`, `data-*`, `aria-*`**: se reenvían al elemento raíz salvo que el template los interpole explícitamente con `{{ ... }}`.
+- **Props de datos** (`title`, `description`, `msg`, etc.): permanecen únicamente en el contexto para `{{ ... }}` y directivas sin filtrarse al DOM HTML.
+
 ```html
 <div class="card">
   <h3>{{ title }}</h3>
@@ -111,10 +119,13 @@ Uso:
 ```html
 <component 
   src="../components/card.html" 
+  class="featured"
+  data-id="fast"
   title="Ultra Rápido" 
   description="Construido con Bun sin librerías externas">
   <a href="/docs">Leer más</a>
 </component>
+<!-- Resultado en la raíz: <div class="card featured" data-id="fast">...</div> -->
 ```
 
 ### 2.2 Gráficos e Iconos SVG Inline (`icons/*.svg`):
