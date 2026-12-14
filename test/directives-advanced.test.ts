@@ -1,10 +1,16 @@
-import { describe, test, expect, afterEach } from "bun:test";
+import { describe, test, expect, afterEach, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { resolveConfig } from "../src/config.ts";
+import { isReservedNamespace } from "../src/env.ts";
 import { TemplateEngine } from "../src/template/engine.ts";
-import { evaluateExpression, resolveConditionals } from "../src/template/directives.ts";
+import {
+  evaluateExpression,
+  interpolateTemplate,
+  isTruthy,
+  resolveConditionals,
+} from "../src/template/directives.ts";
 import { BunticTemplateError } from "../src/template/errors.ts";
 
 describe("Advanced Control-Flow Directives & Safe Expressions", () => {
@@ -58,6 +64,42 @@ describe("Advanced Control-Flow Directives & Safe Expressions", () => {
       expect(evaluateExpression("user.__proto__", ctx)).toBeUndefined();
       expect(evaluateExpression("user.constructor", ctx)).toBeUndefined();
       expect(evaluateExpression("user.toString", ctx)).toBeUndefined();
+      expect(evaluateExpression('user["__proto__"]', ctx)).toBeUndefined();
+      expect(evaluateExpression('$["constructor"]', ctx)).toBeUndefined();
+    });
+
+    test("evaluates ternary ?:, nullish ??, bracket access, $ root context, and hybrid truthiness", () => {
+      const ctx = {
+        active: true,
+        count: 0,
+        empty: [],
+        idx: 1,
+        items: ["first", "second"],
+        "user-max-sessions": 5,
+        "user-sessions": 3,
+        meta: { "kebab-key": "ok" },
+      };
+
+      expect(isTruthy(0)).toBe(false);
+      expect(isTruthy(-0)).toBe(false);
+      expect(isTruthy([])).toBe(false);
+      expect(isTruthy(1)).toBe(true);
+      expect(isTruthy("0")).toBe(true);
+
+      expect(evaluateExpression("active ? 'success' : 'error'", ctx)).toBe("success");
+      expect(evaluateExpression("count ? 'has' : 'zero'", ctx)).toBe("zero");
+      expect(evaluateExpression("empty ? 'non-empty' : 'empty'", ctx)).toBe("empty");
+      expect(evaluateExpression("missing ?? meta['kebab-key']", ctx)).toBe("ok");
+      expect(evaluateExpression("count ?? 42", ctx)).toBe(0);
+      expect(evaluateExpression("items[0]", ctx)).toBe("first");
+      expect(evaluateExpression("items[idx]", ctx)).toBe("second");
+      expect(evaluateExpression("$['user-sessions'] < $['user-max-sessions']", ctx)).toBe(true);
+      expect(evaluateExpression("($['user-sessions'] ?? 0) < 4", ctx)).toBe(true);
+      expect(isReservedNamespace("$")).toBe(true);
+
+      expect(() => evaluateExpression("active && count ?? 1", ctx)).toThrow();
+      expect(() => evaluateExpression("active || count ?? 1", ctx)).toThrow();
+      expect(evaluateExpression("(active && count) ?? 1", ctx)).toBe(0);
     });
 
     test("renders <if is='...'> with '>' inside quotes and nested <if>/<else>", () => {
@@ -409,6 +451,103 @@ describe("Advanced Control-Flow Directives & Safe Expressions", () => {
       });
       expect(outOfStockHtml).toContain("Agotado");
       expect(outOfStockHtml).not.toContain("En Stock");
+    });
+  });
+
+  describe("Inline {{ }} expressions & interpolation diagnostics", () => {
+    test("evaluates ternary, ??, bracket access, and bare hyphenated keys inside {{ }}", async () => {
+      const root = makeProject();
+      writeFileSync(
+        join(root, "src/components/link-chip.html"),
+        `<a class="link-chip" href="{{ href }}"><slot></slot></a>`,
+        "utf8"
+      );
+      const config = await resolveConfig(root);
+      const engine = new TemplateEngine(config);
+
+      const page = `
+        <component src="link-chip.html" href="/tenant/{{ id }}" class="{{ active ? 'success' : 'error' }}">
+          <span>{{ count ? count : 'none' }}</span>
+          <span>{{ label ?? fallback ?? 'default' }}</span>
+          <span>{{ $['user-max-sessions'] > $['user-sessions'] ? 'allowed' : 'full' }}</span>
+          <span>{{ card-title }}</span>
+          <span>{{ flag ? '}}' : 'ok' }}</span>
+        </component>
+      `;
+
+      const rendered = await engine.renderPage(page, join(root, "src/pages/index.html"), {
+        id: 7,
+        active: false,
+        count: 0,
+        fallback: "secondary",
+        "user-max-sessions": 5,
+        "user-sessions": 3,
+        "card-title": "Hyphen Title",
+        flag: true,
+      });
+
+      expect(rendered).toContain('<a class="link-chip error" href="/tenant/7">');
+      expect(rendered).toContain("<span>none</span>");
+      expect(rendered).toContain("<span>secondary</span>");
+      expect(rendered).toContain("<span>allowed</span>");
+      expect(rendered).toContain("<span>Hyphen Title</span>");
+      expect(rendered).toContain("<span>}}</span>");
+    });
+
+    test("does not leak props consumed only inside {{ expr }} onto component root DOM", async () => {
+      const root = makeProject();
+      writeFileSync(
+        join(root, "src/components/badge.html"),
+        `<span class="badge {{ active ? 'success' : 'error' }}"><slot></slot></span>`,
+        "utf8"
+      );
+      const config = await resolveConfig(root);
+      const engine = new TemplateEngine(config);
+
+      const rendered = await engine.renderPage(
+        `<component src="badge.html" active="true" id="b1">OK</component>`,
+        join(root, "src/pages/index.html"),
+        {}
+      );
+      expect(rendered).toContain('<span class="badge success" id="b1">OK</span>');
+      expect(rendered).not.toContain("active=");
+    });
+
+    test("warns when {{ expr }} resolves to a plain object and throws BunticTemplateError on invalid syntax", async () => {
+      const warnSpy = spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const out = interpolateTemplate("User: {{ user }}", { user: { name: "Ada" } }, {
+          diag: { filePath: "src/pages/index.html" },
+        });
+        expect(out).toBe("User: [object Object]");
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(String(warnSpy.mock.calls[0][0])).toContain("plain object");
+      } finally {
+        warnSpy.mockRestore();
+      }
+
+      const root = makeProject();
+      const config = await resolveConfig(root);
+      const engine = new TemplateEngine(config);
+      await expect(
+        engine.renderPage("<p>{{ active ? 'yes' }}</p>", join(root, "src/pages/bad.html"), {
+          active: true,
+        })
+      ).rejects.toThrow(BunticTemplateError);
+    });
+
+    test("preserves non-expression {{ ... }} inside <script> and <style> blocks", async () => {
+      const root = makeProject();
+      const config = await resolveConfig(root);
+      const engine = new TemplateEngine(config);
+
+      const rendered = await engine.renderPage(
+        `<script>const obj = {{ not: valid: expr }}; const x = "{{ label }}";</script>`,
+        join(root, "src/pages/index.html"),
+        { label: "hello" }
+      );
+      expect(rendered).toContain("const obj = {{ not: valid: expr }};");
+      expect(rendered).toContain('const x = "hello";');
     });
   });
 });

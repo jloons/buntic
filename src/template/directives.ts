@@ -6,10 +6,12 @@
  * - Variable interpolation {{ var ?? "fallback" }} and referenced variable extraction
  */
 
-import { BunticTemplateError, findSnippetLocation } from "./errors.ts";
+import { logWarn } from "../utils/logger.ts";
+import { BunticTemplateError, findSnippetLocation, formatTemplatePath } from "./errors.ts";
 import {
   evaluateExpression,
   ExpressionSyntaxError,
+  extractExpressionIdentifiers,
   getNestedValue,
   isTruthy,
 } from "./expressions.ts";
@@ -448,16 +450,178 @@ export function resolveConditionals(
   return serializeHtmlAst(resolved);
 }
 
-const INTERPOLATION_REGEX = /\{\{\s*([a-zA-Z0-9_.-]+)(?:\s*\?\?\s*["']([^"']*)["'])?\s*\}\}/g;
+export interface InterpolateOptions {
+  diag?: DirectiveDiagnosticContext;
+  ignoreSyntaxErrors?: boolean;
+}
 
-export function interpolateTemplate(html: string, context: Record<string, unknown>): string {
-  return html.replace(INTERPOLATION_REGEX, (match, key, fallback) => {
-    const trimmed = key.trim();
-    const val = getNestedValue(context, trimmed);
-    if (val !== undefined && val !== null) return String(val);
-    if (fallback !== undefined) return fallback;
-    return match;
-  });
+interface MustacheSpan {
+  start: number;
+  end: number;
+  raw: string;
+  expr: string;
+}
+
+const BARE_PATH_REGEX = /^[a-zA-Z0-9_.-]+$/;
+const SIMPLE_EXPR_PATH_REGEX = /^[a-zA-Z_$][a-zA-Z0-9_$.]*$/;
+
+function findMustacheSpans(input: string): MustacheSpan[] {
+  const spans: MustacheSpan[] = [];
+  const len = input.length;
+  let i = 0;
+
+  while (i < len) {
+    const openIdx = input.indexOf("{{", i);
+    if (openIdx === -1) break;
+
+    let j = openIdx + 2;
+    let quote: string | null = null;
+    let closeIdx = -1;
+
+    while (j < len) {
+      const ch = input[j];
+      if (quote) {
+        if (ch === "\\" && j + 1 < len) {
+          j += 2;
+          continue;
+        }
+        if (ch === quote) {
+          quote = null;
+        }
+        j++;
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        quote = ch;
+        j++;
+        continue;
+      }
+      if (ch === "}" && input[j + 1] === "}") {
+        closeIdx = j;
+        break;
+      }
+      j++;
+    }
+
+    if (closeIdx === -1) {
+      i = openIdx + 2;
+      continue;
+    }
+
+    const end = closeIdx + 2;
+    spans.push({
+      start: openIdx,
+      end,
+      raw: input.slice(openIdx, end),
+      expr: input.slice(openIdx + 2, closeIdx),
+    });
+    i = end;
+  }
+
+  return spans;
+}
+
+function isPlainObject(val: unknown): boolean {
+  if (typeof val !== "object" || val === null || Array.isArray(val)) return false;
+  const proto = Object.getPrototypeOf(val);
+  return proto === Object.prototype || proto === null;
+}
+
+export function interpolateTemplate(
+  html: string,
+  context: Record<string, unknown>,
+  options?: InterpolateOptions
+): string {
+  if (!html.includes("{{")) return html;
+  const spans = findMustacheSpans(html);
+  if (spans.length === 0) return html;
+
+  const chunks: string[] = [];
+  let cursor = 0;
+
+  for (const span of spans) {
+    chunks.push(html.slice(cursor, span.start));
+    cursor = span.end;
+
+    const trimmed = span.expr.trim();
+    if (!trimmed) {
+      if (options?.ignoreSyntaxErrors) {
+        chunks.push(span.raw);
+        continue;
+      }
+      throw buildError({
+        message: `[Buntic] Empty interpolation "{{ }}" in template.`,
+        hint: `Provide a variable or expression inside "{{ ... }}", e.g. "{{ title }}" or "{{ active ? 'yes' : 'no' }}".`,
+        snippet: span.raw,
+        fallbackHtml: html,
+        fallbackOffset: span.start,
+        diag: options?.diag,
+      });
+    }
+
+    let val: unknown;
+    let isSimpleLookup = false;
+
+    // Preserve direct lookup compatibility for bare hyphenated keys (e.g. {{ card-title }})
+    if (
+      BARE_PATH_REGEX.test(trimmed) &&
+      trimmed.includes("-") &&
+      !trimmed.startsWith("-") &&
+      !trimmed.startsWith(".") &&
+      !trimmed.endsWith(".") &&
+      !trimmed.includes("..")
+    ) {
+      isSimpleLookup = true;
+      val = getNestedValue(context, trimmed);
+    } else {
+      isSimpleLookup =
+        SIMPLE_EXPR_PATH_REGEX.test(trimmed) &&
+        trimmed !== "true" &&
+        trimmed !== "false" &&
+        trimmed !== "null" &&
+        trimmed !== "undefined";
+      try {
+        val = evaluateExpression(trimmed, context);
+      } catch (err: unknown) {
+        if (options?.ignoreSyntaxErrors) {
+          chunks.push(span.raw);
+          continue;
+        }
+        const hint = err instanceof ExpressionSyntaxError ? err.hint : undefined;
+        throw buildError({
+          message: `[Buntic] Invalid interpolation expression "${trimmed}".`,
+          cause: err,
+          hint:
+            hint ||
+            `Check expression syntax inside "{{ ... }}" (supported: paths, $['key'], obj["key"], !, comparisons, &&, ||, ??, ? :).`,
+          snippet: span.raw,
+          fallbackHtml: html,
+          fallbackOffset: span.start,
+          diag: options?.diag,
+        });
+      }
+    }
+
+    if (val === undefined || val === null) {
+      chunks.push(isSimpleLookup ? span.raw : "");
+      continue;
+    }
+
+    if (isPlainObject(val)) {
+      const displayPath = options?.diag?.filePath
+        ? formatTemplatePath(options.diag.filePath, options.diag.projectRoot)
+        : "";
+      const where = displayPath ? ` in "${displayPath}"` : "";
+      logWarn(
+        `Interpolation "{{ ${trimmed} }}"${where} resolved to a plain object and will render as "[object Object]". Access a specific property instead.`
+      );
+    }
+
+    chunks.push(String(val));
+  }
+
+  chunks.push(html.slice(cursor));
+  return chunks.join("");
 }
 
 /**
@@ -468,22 +632,30 @@ export function extractReferencedVars(nodes: TemplateNode[]): Set<string> {
   const vars = new Set<string>();
 
   const scanText = (text: string): void => {
-    let m: RegExpExecArray | null;
-    INTERPOLATION_REGEX.lastIndex = 0;
-    while ((m = INTERPOLATION_REGEX.exec(text)) !== null) {
-      const rootKey = m[1].trim().split(".")[0];
-      if (rootKey) vars.add(rootKey);
+    if (!text.includes("{{")) return;
+    for (const span of findMustacheSpans(text)) {
+      const trimmed = span.expr.trim();
+      if (!trimmed) continue;
+      if (BARE_PATH_REGEX.test(trimmed) && trimmed.includes("-")) {
+        const rootKey = trimmed.split(".")[0];
+        if (rootKey) vars.add(rootKey);
+        continue;
+      }
+      for (const id of extractExpressionIdentifiers(trimmed)) {
+        vars.add(id);
+      }
     }
   };
 
   const scanExprIdentifiers = (expr: string): void => {
-    const idRegex = /\b([a-zA-Z_][a-zA-Z0-9_-]*)\b/g;
-    let m: RegExpExecArray | null;
-    while ((m = idRegex.exec(expr)) !== null) {
-      const id = m[1];
-      if (id !== "true" && id !== "false" && id !== "null" && id !== "undefined") {
-        vars.add(id);
-      }
+    const trimmed = expr.trim();
+    if (BARE_PATH_REGEX.test(trimmed) && trimmed.includes("-")) {
+      const rootKey = trimmed.split(".")[0];
+      if (rootKey) vars.add(rootKey);
+      return;
+    }
+    for (const id of extractExpressionIdentifiers(trimmed)) {
+      vars.add(id);
     }
   };
 

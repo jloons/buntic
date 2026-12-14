@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 
-export const RESERVED_NAMESPACES = new Set(["params", "props", "env"]);
+export const RESERVED_NAMESPACES = new Set(["params", "props", "env", "$"]);
 
 /**
  * Checks if a key name is one of the reserved template namespaces.

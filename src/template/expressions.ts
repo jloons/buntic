@@ -1,8 +1,11 @@
 /**
- * Zero-dependency, eval-free expression parser and evaluator for Buntic template directives.
- * Supports nested paths (e.g. `position.x`, `items.length`), literals (numbers, strings,
- * booleans, null, undefined), unary (`!`, `-`), relational (`<`, `<=`, `>`, `>=`),
- * equality (`===`, `!==`, `==`, `!=`), logical (`&&`, `||`), and parentheses.
+ * Zero-dependency, eval-free expression parser and evaluator for Buntic template directives
+ * and inline `{{ ... }}` interpolations.
+ * Supports nested paths (e.g. `position.x`, `items.length`), bracket member access
+ * (`obj["key"]`, `items[0]`), `$` root context access (`$['kebab-key']`), literals
+ * (numbers, strings, booleans, null, undefined), unary (`!`, `-`), relational
+ * (`<`, `<=`, `>`, `>=`), equality (`===`, `!==`, `==`, `!=`), logical (`&&`, `||`),
+ * nullish coalescing (`??`), ternary (`? :`), and parentheses.
  */
 
 const FORBIDDEN_PATH_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -17,11 +20,48 @@ export class ExpressionSyntaxError extends Error {
   }
 }
 
+/**
+ * Hybrid JS-style truthiness for Buntic templates:
+ * `false`, `undefined`, `null`, `""`, `NaN`, `0` (`-0`), and empty arrays `[]` are falsy.
+ */
 export function isTruthy(val: unknown): boolean {
-  if (val === undefined || val === null || val === false || val === "") return false;
+  if (val === undefined || val === null || val === false || val === "" || val === 0) return false;
   if (Array.isArray(val) && val.length === 0) return false;
   if (typeof val === "number" && Number.isNaN(val)) return false;
   return true;
+}
+
+export function readSafeProperty(obj: unknown, key: string | number): unknown {
+  if (obj == null) return undefined;
+  const keyStr = String(key);
+  if (!keyStr || FORBIDDEN_PATH_KEYS.has(keyStr)) return undefined;
+
+  if (typeof obj === "string") {
+    if (keyStr === "length") return obj.length;
+    if (typeof key === "number" && Number.isInteger(key) && key >= 0 && key < obj.length) {
+      return obj[key];
+    }
+    if (/^\d+$/.test(keyStr)) {
+      const idx = Number(keyStr);
+      return idx >= 0 && idx < obj.length ? obj[idx] : undefined;
+    }
+    return undefined;
+  }
+
+  if (typeof obj !== "object") return undefined;
+
+  if (Array.isArray(obj)) {
+    if (keyStr === "length") return obj.length;
+    if (Object.prototype.hasOwnProperty.call(obj, keyStr)) {
+      return (obj as unknown as Record<string, unknown>)[keyStr];
+    }
+    return undefined;
+  }
+
+  if (!Object.prototype.hasOwnProperty.call(obj, keyStr)) {
+    return undefined;
+  }
+  return (obj as Record<string, unknown>)[keyStr];
 }
 
 export function getNestedValue(obj: unknown, path: string): unknown {
@@ -30,35 +70,9 @@ export function getNestedValue(obj: unknown, path: string): unknown {
   let cur: unknown = obj;
 
   for (const part of parts) {
-    if (!part || FORBIDDEN_PATH_KEYS.has(part)) return undefined;
-    if (cur == null) return undefined;
-
-    if (typeof cur === "string") {
-      if (part === "length") {
-        cur = cur.length;
-        continue;
-      }
-      return undefined;
-    }
-
-    if (typeof cur !== "object") return undefined;
-
-    if (Array.isArray(cur)) {
-      if (part === "length") {
-        cur = cur.length;
-        continue;
-      }
-      if (Object.prototype.hasOwnProperty.call(cur, part)) {
-        cur = (cur as unknown as Record<string, unknown>)[part];
-        continue;
-      }
-      return undefined;
-    }
-
-    if (!Object.prototype.hasOwnProperty.call(cur, part)) {
-      return undefined;
-    }
-    cur = (cur as Record<string, unknown>)[part];
+    if (!part) return undefined;
+    cur = readSafeProperty(cur, part);
+    if (cur === undefined) return undefined;
   }
 
   return cur;
@@ -70,10 +84,15 @@ type TokenType =
   | "boolean"
   | "null"
   | "undefined"
-  | "path"
+  | "ident"
   | "op"
+  | "dot"
+  | "lbracket"
+  | "rbracket"
   | "lparen"
   | "rparen"
+  | "question"
+  | "colon"
   | "eof";
 
 interface Token {
@@ -106,7 +125,7 @@ function tokenize(input: string): Token[] {
       );
     }
 
-    // Parentheses
+    // Punctuation & grouping
     if (ch === "(") {
       tokens.push({ type: "lparen", value: "(", pos: i });
       i++;
@@ -114,6 +133,26 @@ function tokenize(input: string): Token[] {
     }
     if (ch === ")") {
       tokens.push({ type: "rparen", value: ")", pos: i });
+      i++;
+      continue;
+    }
+    if (ch === "[") {
+      tokens.push({ type: "lbracket", value: "[", pos: i });
+      i++;
+      continue;
+    }
+    if (ch === "]") {
+      tokens.push({ type: "rbracket", value: "]", pos: i });
+      i++;
+      continue;
+    }
+    if (ch === ".") {
+      tokens.push({ type: "dot", value: ".", pos: i });
+      i++;
+      continue;
+    }
+    if (ch === ":") {
+      tokens.push({ type: "colon", value: ":", pos: i });
       i++;
       continue;
     }
@@ -134,10 +173,17 @@ function tokenize(input: string): Token[] {
       two === "<=" ||
       two === ">=" ||
       two === "&&" ||
-      two === "||"
+      two === "||" ||
+      two === "??"
     ) {
       tokens.push({ type: "op", value: two, pos: i });
       i += 2;
+      continue;
+    }
+
+    if (ch === "?") {
+      tokens.push({ type: "question", value: "?", pos: i });
+      i++;
       continue;
     }
 
@@ -219,18 +265,13 @@ function tokenize(input: string): Token[] {
       continue;
     }
 
-    // Identifiers, keywords, and dotted paths (e.g. props.product.inStock, items.0.name)
+    // Identifiers and keywords (e.g. props, $, true, null)
     if (/[a-zA-Z_$]/.test(ch)) {
       const start = i;
-      while (i < len && /[a-zA-Z0-9_$.]/.test(input[i])) {
+      while (i < len && /[a-zA-Z0-9_$]/.test(input[i])) {
         i++;
       }
       const raw = input.slice(start, i);
-      if (raw.startsWith(".") || raw.endsWith(".") || raw.includes("..")) {
-        throw new ExpressionSyntaxError(
-          `Invalid property path "${raw}" in expression "${input}".`
-        );
-      }
       if (raw === "true" || raw === "false") {
         tokens.push({ type: "boolean", value: raw, boolValue: raw === "true", pos: start });
       } else if (raw === "null") {
@@ -238,7 +279,7 @@ function tokenize(input: string): Token[] {
       } else if (raw === "undefined") {
         tokens.push({ type: "undefined", value: raw, pos: start });
       } else {
-        tokens.push({ type: "path", value: raw, pos: start });
+        tokens.push({ type: "ident", value: raw, pos: start });
       }
       continue;
     }
@@ -254,9 +295,14 @@ function tokenize(input: string): Token[] {
 
 type ExprNode =
   | { kind: "literal"; value: unknown }
-  | { kind: "path"; path: string }
+  | { kind: "root" }
+  | { kind: "ident"; name: string }
+  | { kind: "member"; object: ExprNode; property: string; computed: false }
+  | { kind: "member"; object: ExprNode; propertyExpr: ExprNode; computed: true }
+  | { kind: "paren"; expr: ExprNode }
   | { kind: "unary"; op: "!" | "-"; operand: ExprNode }
-  | { kind: "binary"; op: string; left: ExprNode; right: ExprNode };
+  | { kind: "binary"; op: string; left: ExprNode; right: ExprNode }
+  | { kind: "ternary"; cond: ExprNode; whenTrue: ExprNode; whenFalse: ExprNode };
 
 class ExpressionParser {
   private tokens: Token[];
@@ -277,7 +323,7 @@ class ExpressionParser {
   }
 
   public parse(): ExprNode {
-    const node = this.parseOr();
+    const node = this.parseTernary();
     const trailing = this.peek();
     if (trailing.type !== "eof") {
       throw new ExpressionSyntaxError(
@@ -287,11 +333,65 @@ class ExpressionParser {
     return node;
   }
 
-  private parseOr(): ExprNode {
-    let left = this.parseAnd();
+  private parseTernary(): ExprNode {
+    const cond = this.parseNullishOrLogical();
+    if (this.peek().type === "question") {
+      this.consume();
+      const whenTrue = this.parseTernary();
+      if (this.peek().type !== "colon") {
+        throw new ExpressionSyntaxError(
+          `Expected ":" in ternary expression "${this.rawInput}".`
+        );
+      }
+      this.consume();
+      const whenFalse = this.parseTernary();
+      return { kind: "ternary", cond, whenTrue, whenFalse };
+    }
+    return cond;
+  }
+
+  private parseNullishOrLogical(): ExprNode {
+    const first = this.parseAnd();
+    const next = this.peek();
+
+    if (next.type === "op" && next.value === "??") {
+      if (first.kind === "binary" && first.op === "&&") {
+        throw new ExpressionSyntaxError(
+          `Cannot mix "??" with "&&" without parentheses in expression "${this.rawInput}".`,
+          `Wrap the "&&" expression in parentheses, e.g. "(a && b) ?? c".`
+        );
+      }
+      let left = first;
+      while (this.peek().type === "op" && this.peek().value === "??") {
+        this.consume();
+        const right = this.parseAnd();
+        if (right.kind === "binary" && right.op === "&&") {
+          throw new ExpressionSyntaxError(
+            `Cannot mix "??" with "&&" without parentheses in expression "${this.rawInput}".`,
+            `Wrap the "&&" expression in parentheses, e.g. "a ?? (b && c)".`
+          );
+        }
+        if (this.peek().type === "op" && this.peek().value === "||") {
+          throw new ExpressionSyntaxError(
+            `Cannot mix "??" with "||" without parentheses in expression "${this.rawInput}".`,
+            `Wrap one side in parentheses, e.g. "(a ?? b) || c".`
+          );
+        }
+        left = { kind: "binary", op: "??", left, right };
+      }
+      return left;
+    }
+
+    let left = first;
     while (this.peek().type === "op" && this.peek().value === "||") {
       this.consume();
       const right = this.parseAnd();
+      if (this.peek().type === "op" && this.peek().value === "??") {
+        throw new ExpressionSyntaxError(
+          `Cannot mix "||" with "??" without parentheses in expression "${this.rawInput}".`,
+          `Wrap one side in parentheses, e.g. "(a || b) ?? c".`
+        );
+      }
       left = { kind: "binary", op: "||", left, right };
     }
     return left;
@@ -346,7 +446,54 @@ class ExpressionParser {
       const operand = this.parseUnary();
       return { kind: "unary", op: tok.value, operand };
     }
-    return this.parsePrimary();
+    return this.parseMember();
+  }
+
+  private parseMember(): ExprNode {
+    let expr = this.parsePrimary();
+
+    while (true) {
+      const tok = this.peek();
+      if (tok.type === "dot") {
+        this.consume();
+        const propTok = this.peek();
+        if (
+          propTok.type === "ident" ||
+          propTok.type === "boolean" ||
+          propTok.type === "null" ||
+          propTok.type === "undefined"
+        ) {
+          this.consume();
+          expr = { kind: "member", object: expr, property: propTok.value, computed: false };
+          continue;
+        }
+        if (propTok.type === "number" && /^\d+$/.test(propTok.value)) {
+          this.consume();
+          expr = { kind: "member", object: expr, property: propTok.value, computed: false };
+          continue;
+        }
+        throw new ExpressionSyntaxError(
+          `Expected property name after "." at position ${propTok.pos + 1} in expression "${this.rawInput}".`
+        );
+      }
+
+      if (tok.type === "lbracket") {
+        this.consume();
+        const keyExpr = this.parseTernary();
+        if (this.peek().type !== "rbracket") {
+          throw new ExpressionSyntaxError(
+            `Expected closing "]" in expression "${this.rawInput}".`
+          );
+        }
+        this.consume();
+        expr = { kind: "member", object: expr, propertyExpr: keyExpr, computed: true };
+        continue;
+      }
+
+      break;
+    }
+
+    return expr;
   }
 
   private parsePrimary(): ExprNode {
@@ -372,20 +519,20 @@ class ExpressionParser {
       this.consume();
       return { kind: "literal", value: undefined };
     }
-    if (tok.type === "path") {
+    if (tok.type === "ident") {
       this.consume();
-      return { kind: "path", path: tok.value };
+      return tok.value === "$" ? { kind: "root" } : { kind: "ident", name: tok.value };
     }
     if (tok.type === "lparen") {
       this.consume();
-      const inner = this.parseOr();
+      const inner = this.parseTernary();
       if (this.peek().type !== "rparen") {
         throw new ExpressionSyntaxError(
           `Expected closing ")" in expression "${this.rawInput}".`
         );
       }
       this.consume();
-      return inner;
+      return { kind: "paren", expr: inner };
     }
 
     throw new ExpressionSyntaxError(
@@ -398,8 +545,23 @@ function evalAst(node: ExprNode, context: Record<string, unknown>): unknown {
   switch (node.kind) {
     case "literal":
       return node.value;
-    case "path":
-      return getNestedValue(context, node.path);
+    case "root":
+      return context;
+    case "ident":
+      return readSafeProperty(context, node.name);
+    case "member": {
+      const obj = evalAst(node.object, context);
+      if (node.computed) {
+        const key = evalAst(node.propertyExpr, context);
+        if (key === undefined || key === null || typeof key === "object" || typeof key === "boolean") {
+          return undefined;
+        }
+        return readSafeProperty(obj, typeof key === "number" ? key : String(key));
+      }
+      return readSafeProperty(obj, node.property);
+    }
+    case "paren":
+      return evalAst(node.expr, context);
     case "unary": {
       const operand = evalAst(node.operand, context);
       if (node.op === "!") {
@@ -407,7 +569,15 @@ function evalAst(node: ExprNode, context: Record<string, unknown>): unknown {
       }
       return -Number(operand);
     }
+    case "ternary":
+      return isTruthy(evalAst(node.cond, context))
+        ? evalAst(node.whenTrue, context)
+        : evalAst(node.whenFalse, context);
     case "binary": {
+      if (node.op === "??") {
+        const left = evalAst(node.left, context);
+        return left !== undefined && left !== null ? left : evalAst(node.right, context);
+      }
       if (node.op === "||") {
         const left = evalAst(node.left, context);
         return isTruthy(left) ? left : evalAst(node.right, context);
@@ -443,6 +613,39 @@ function evalAst(node: ExprNode, context: Record<string, unknown>): unknown {
           return false;
       }
     }
+  }
+}
+
+/**
+ * Extracts top-level variable names referenced in an expression, ignoring string literals,
+ * property names after `.`, keywords, and the `$` root alias (recording `$['key']` keys).
+ */
+export function extractExpressionIdentifiers(expr: string): string[] {
+  const trimmed = expr.trim();
+  if (!trimmed) return [];
+  try {
+    const tokens = tokenize(trimmed);
+    const ids: string[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      const prev = i > 0 ? tokens[i - 1] : undefined;
+      if (tok.type === "ident" && prev?.type !== "dot") {
+        if (tok.value === "$") {
+          if (
+            tokens[i + 1]?.type === "lbracket" &&
+            tokens[i + 2]?.type === "string" &&
+            tokens[i + 3]?.type === "rbracket"
+          ) {
+            ids.push(tokens[i + 2].value);
+          }
+        } else {
+          ids.push(tok.value);
+        }
+      }
+    }
+    return ids;
+  } catch {
+    return [];
   }
 }
 

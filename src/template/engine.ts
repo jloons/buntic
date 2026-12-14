@@ -271,16 +271,20 @@ export class TemplateEngine {
    * registered tag directives (`layout`, `component`, `each`, `if`, `unless`, `match`),
    * active compile-time `<slot>` substitution, and `{{ ... }}` interpolation in a single pass.
    */
+  private getDiag(state: EvaluationState) {
+    return {
+      filePath: state.currentFile || undefined,
+      source: state.originalSource,
+      projectRoot: this.config.root,
+    };
+  }
+
   private async evaluateNodes(
     nodes: TemplateNode[],
     state: EvaluationState
   ): Promise<TemplateNode[]> {
     const output: TemplateNode[] = [];
-    const diag = {
-      filePath: state.currentFile || undefined,
-      source: state.originalSource,
-      projectRoot: this.config.root,
-    };
+    const diag = this.getDiag(state);
 
     for (const node of nodes) {
       if (node.type === "comment" || node.type === "doctype") {
@@ -291,7 +295,7 @@ export class TemplateEngine {
       if (node.type === "text") {
         output.push({
           ...node,
-          value: interpolateTemplate(node.value, state.context),
+          value: interpolateTemplate(node.value, state.context, { diag }),
         });
         continue;
       }
@@ -328,12 +332,15 @@ export class TemplateEngine {
       // 4. Standard HTML / Custom Element: interpolate attributes, rawContent, and recurse children
       for (const attr of node.attrs) {
         if (attr.hasValue) {
-          attr.value = interpolateTemplate(attr.value, state.context);
+          attr.value = interpolateTemplate(attr.value, state.context, { diag });
         }
       }
 
       if (node.rawContent !== undefined) {
-        node.rawContent = interpolateTemplate(node.rawContent, state.context);
+        node.rawContent = interpolateTemplate(node.rawContent, state.context, {
+          diag,
+          ignoreSyntaxErrors: true,
+        });
       }
 
       if (node.children.length > 0) {
@@ -352,7 +359,9 @@ export class TemplateEngine {
   ): Promise<TemplateNode[]> {
     const slots = state.slots!;
     const rawName = getAttr(node, "name");
-    const slotName = rawName ? interpolateTemplate(rawName, state.context).trim() : "";
+    const slotName = rawName
+      ? interpolateTemplate(rawName, state.context, { diag: this.getDiag(state) }).trim()
+      : "";
 
     if (slotName) {
       const named = slots.namedNodes?.get(slotName);
@@ -394,9 +403,10 @@ export class TemplateEngine {
     node: ElementNode,
     state: EvaluationState
   ): Promise<TemplateNode[]> {
+    const diag = this.getDiag(state);
     for (const attr of node.attrs) {
       if (attr.hasValue) {
-        attr.value = interpolateTemplate(attr.value, state.context);
+        attr.value = interpolateTemplate(attr.value, state.context, { diag });
       }
     }
 
@@ -515,7 +525,7 @@ export class TemplateEngine {
     let resolvedFilePath: string | undefined;
 
     if (attrs.src) {
-      const srcVal = interpolateTemplate(attrs.src, state.context);
+      const srcVal = interpolateTemplate(attrs.src, state.context, { diag: this.getDiag(state) });
       const filePath = this.resolveFilePath(srcVal, state.currentFile, this.config.dataDir);
       resolvedFilePath = filePath;
 
@@ -670,9 +680,10 @@ export class TemplateEngine {
     }
 
     // Interpolate caller attributes on <component ...> in the caller's context
+    const diag = this.getDiag(state);
     for (const attr of node.attrs) {
       if (attr.hasValue) {
-        attr.value = interpolateTemplate(attr.value, state.context);
+        attr.value = interpolateTemplate(attr.value, state.context, { diag });
       }
     }
 
