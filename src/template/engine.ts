@@ -6,8 +6,13 @@ import { CssDependencyGraph } from "./css-graph.ts";
 import { resolvePageCss } from "./css-resolver.ts";
 import { loadGlobalData, type TemplateContext } from "./data-loader.ts";
 import {
+  assertNoStrayClassMarkers,
+  createClassMarkerNode,
+  evaluateClassDecisionNodes,
   evaluateConditionalAttr,
   evaluateDecisionElement,
+  extractClassMarkers,
+  extractClassTokensFromNodes,
   extractReferencedVars,
   getNestedValue,
   interpolateTemplate,
@@ -22,9 +27,11 @@ import {
   getAttr,
   getNodeSourceSlice,
   hasAttr,
+  mergeClasses,
   mergeRootAttributes,
   parseHtmlAst,
   serializeHtmlAst,
+  setAttr,
   walkElements,
   type ElementNode,
   type TemplateNode,
@@ -94,6 +101,7 @@ export class TemplateEngine {
     this.registerTagHandler("if", (node, state) => this.handleDecisionNode(node, state));
     this.registerTagHandler("unless", (node, state) => this.handleDecisionNode(node, state));
     this.registerTagHandler("match", (node, state) => this.handleDecisionNode(node, state));
+    this.registerTagHandler("class", (node, state) => this.handleClassNode(node, state));
   }
 
   public async loadData(): Promise<TemplateContext> {
@@ -164,6 +172,11 @@ export class TemplateEngine {
       originalSource: pageHtml,
       depth: 0,
     });
+    assertNoStrayClassMarkers(evaluatedNodes, processedHtml, {
+      filePath: currentFile || undefined,
+      source: pageHtml,
+      projectRoot: this.config.root,
+    });
 
     let composed = serializeHtmlAst(evaluatedNodes);
     composed = await this.resolveWebComponents(composed, context);
@@ -221,6 +234,11 @@ export class TemplateEngine {
       sourceHtml: rawHtml,
       originalSource: rawHtml,
       depth: 0,
+    });
+    assertNoStrayClassMarkers(evaluated, rawHtml, {
+      filePath: currentFile || undefined,
+      source: rawHtml,
+      projectRoot: this.config.root,
     });
     return serializeHtmlAst(evaluated);
   }
@@ -344,7 +362,13 @@ export class TemplateEngine {
       }
 
       if (node.children.length > 0) {
-        node.children = await this.evaluateNodes(node.children, state);
+        const evaluatedChildren = await this.evaluateNodes(node.children, state);
+        const { classTokens, remainingNodes } = extractClassMarkers(evaluatedChildren);
+        if (classTokens) {
+          const merged = mergeClasses(getAttr(node, "class"), classTokens);
+          if (merged) setAttr(node, "class", merged);
+        }
+        node.children = remainingNodes;
       }
 
       output.push(node);
@@ -389,14 +413,24 @@ export class TemplateEngine {
     node: ElementNode,
     state: EvaluationState
   ): Promise<TemplateNode[]> {
-    const diag = {
-      filePath: state.currentFile || undefined,
-      source: state.originalSource,
-      projectRoot: this.config.root,
-    };
+    const diag = this.getDiag(state);
     const chosen = evaluateDecisionElement(node, state.context, state.sourceHtml, diag);
     if (chosen.length === 0) return [];
     return this.evaluateNodes(chosen, state);
+  }
+
+  private async handleClassNode(
+    node: ElementNode,
+    state: EvaluationState
+  ): Promise<TemplateNode[]> {
+    const diag = this.getDiag(state);
+    const chosen = evaluateClassDecisionNodes(node, state.context, state.sourceHtml, diag);
+    if (chosen.length === 0) return [];
+    const evaluatedChosen = await this.evaluateNodes(chosen, state);
+    assertNoStrayClassMarkers(evaluatedChosen, state.sourceHtml, diag);
+    const tokens = extractClassTokensFromNodes(evaluatedChosen, node, state.sourceHtml, diag);
+    if (!tokens) return [];
+    return [createClassMarkerNode(node, tokens)];
   }
 
   private async handleLayoutNode(
@@ -448,6 +482,7 @@ export class TemplateEngine {
 
     // Evaluate inner page/layout content in the caller's context and file path
     const evaluatedInner = await this.evaluateNodes(node.children, state);
+    assertNoStrayClassMarkers(evaluatedInner, state.sourceHtml, diag);
 
     // Extract direct child elements targeting named layout slots (safe with nested same-tag elements
     // and never steals slots nested inside Web Components)
@@ -752,15 +787,17 @@ export class TemplateEngine {
     const usedVars = extractReferencedVars(compAst);
 
     // Evaluate caller's slot children in caller's context and file path
-    const evaluatedChildren =
+    const rawEvaluatedChildren =
       node.children.length > 0
-        ? trimBranchNodes(
-            await this.evaluateNodes(node.children, {
-              ...state,
-              depth: state.depth + 1,
-            })
-          )
+        ? await this.evaluateNodes(node.children, {
+            ...state,
+            depth: state.depth + 1,
+          })
         : [];
+    const { classTokens: componentClassTokens, remainingNodes: nonClassChildren } =
+      extractClassMarkers(rawEvaluatedChildren);
+    const evaluatedChildren =
+      nonClassChildren.length > 0 ? trimBranchNodes(nonClassChildren) : [];
 
     const compContext: TemplateContext = { ...state.context, ...props };
 
@@ -779,6 +816,10 @@ export class TemplateEngine {
     );
     if (evaluatedRoot) {
       mergeRootAttributes(evaluatedRoot, node.attrs, "html", usedVars);
+      if (componentClassTokens) {
+        const merged = mergeClasses(getAttr(evaluatedRoot, "class"), componentClassTokens);
+        if (merged) setAttr(evaluatedRoot, "class", merged);
+      }
     }
 
     return evaluatedCompNodes;
@@ -821,17 +862,19 @@ export class TemplateEngine {
       .filter((a) => a.name.toLowerCase() !== "src")
       .map((a) => ({ ...a }));
 
-    const evaluatedChildren =
+    const rawEvaluatedChildren =
       node.children.length > 0
-        ? trimBranchNodes(
-            await this.evaluateNodes(node.children, {
-              ...state,
-              depth: state.depth + 1,
-            })
-          )
+        ? await this.evaluateNodes(node.children, {
+            ...state,
+            depth: state.depth + 1,
+          })
         : [];
+    const { classTokens: wcClassTokens, remainingNodes: nonClassChildren } =
+      extractClassMarkers(rawEvaluatedChildren);
+    const evaluatedChildren =
+      nonClassChildren.length > 0 ? trimBranchNodes(nonClassChildren) : [];
 
-    return {
+    const customEl: ElementNode = {
       type: "element",
       tag,
       tagLower: tag.toLowerCase(),
@@ -843,6 +886,11 @@ export class TemplateEngine {
       openTagEnd: node.openTagEnd,
       end: node.end,
     };
+    if (wcClassTokens) {
+      const merged = mergeClasses(getAttr(customEl, "class"), wcClassTokens);
+      if (merged) setAttr(customEl, "class", merged);
+    }
+    return customEl;
   }
 
   // ---------------------------------------------------------------------------

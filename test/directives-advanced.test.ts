@@ -550,4 +550,107 @@ describe("Advanced Control-Flow Directives & Safe Expressions", () => {
       expect(rendered).toContain('const x = "hello";');
     });
   });
+
+  describe("<class> directive", () => {
+    test("supports <match>-style <case> branches, boolean shorthand, and multiple <class> on one parent", async () => {
+      const html = `
+        <div class="card">
+          <class is="active">success<else>error</else></class>
+          <class is="state">
+            <case number="0">online</case>
+            <case number="1">offline</case>
+            <default>reconnecting</default>
+          </class>
+          <class is="featured">is-featured</class>
+          <span>{{ name }}</span>
+        </div>
+      `;
+
+      const renderedA = resolveConditionals(html, {
+        active: true,
+        state: 0,
+        featured: true,
+        name: "Worker A",
+      });
+      expect(renderedA).toContain('<div class="card success online is-featured">');
+      expect(renderedA).not.toContain("<class");
+
+      const renderedB = resolveConditionals(html, {
+        active: false,
+        state: 9,
+        featured: false,
+        name: "Worker B",
+      });
+      expect(renderedB).toContain('<div class="card error reconnecting">');
+    });
+
+    test("supports <class> inside <if>/<each> and merges onto <component> root without leaking into <slot>", async () => {
+      const root = makeProject();
+      writeFileSync(
+        join(root, "src/components/link-chip.html"),
+        `<a class="link-chip" href="{{ href }}"><slot></slot></a>`,
+        "utf8"
+      );
+      const config = await resolveConfig(root);
+      const engine = new TemplateEngine(config);
+
+      const page = `
+        <component src="link-chip.html" href="/tenant/{{ id }}" class="base-extra">
+          <class is="active">
+            <case boolean="true">success</case>
+            <default>error</default>
+          </class>
+          <if is="priority > 5">
+            <class is="tier">tier-{{ tier }}</class>
+          </if>
+          <div class="badge">
+            <class is="urgent">danger</class>
+            <span>{{ name }}</span>
+          </div>
+        </component>
+      `;
+
+      const rendered = await engine.renderPage(page, join(root, "src/pages/index.html"), {
+        id: 12,
+        active: false,
+        priority: 8,
+        tier: "pro",
+        urgent: true,
+        name: "Tenant 12",
+      });
+
+      expect(rendered).toContain('<a class="link-chip base-extra error tier-pro" href="/tenant/12">');
+      expect(rendered).toContain('<div class="badge danger">');
+      expect(rendered).not.toContain("danger tier-pro");
+      expect(rendered).not.toContain("active=");
+    });
+
+    test("throws BunticTemplateError on missing parent, missing is='...', or HTML element inside <class>", async () => {
+      expect(() => resolveConditionals('<class is="ok">active</class>', { ok: true })).toThrow(
+        BunticTemplateError
+      );
+      expect(() => resolveConditionals('<div><class>active</class></div>', {})).toThrow(
+        BunticTemplateError
+      );
+      expect(() =>
+        resolveConditionals('<div><class is="ok"><span>active</span></class></div>', { ok: true })
+      ).toThrow(BunticTemplateError);
+
+      const root = makeProject();
+      writeFileSync(
+        join(root, "src/layouts/main.html"),
+        `<html><body><main><slot></slot></main></body></html>`,
+        "utf8"
+      );
+      const config = await resolveConfig(root);
+      const engine = new TemplateEngine(config);
+      await expect(
+        engine.renderPage(
+          `<layout src="main.html"><class is="ok">bad</class><p>Hi</p></layout>`,
+          join(root, "src/pages/index.html"),
+          { ok: true }
+        )
+      ).rejects.toThrow(BunticTemplateError);
+    });
+  });
 });

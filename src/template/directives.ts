@@ -18,10 +18,13 @@ import {
 import {
   attrsToRecord,
   findAttr,
+  getAttr,
   getNodeSourceSlice,
+  mergeClasses,
   parseHtmlAst,
   removeAttr,
   serializeHtmlAst,
+  setAttr,
   type ElementNode,
   type TemplateNode,
 } from "./html-ast.ts";
@@ -293,61 +296,43 @@ export function evaluateConditionalAttr(
   return isTruthy(val);
 }
 
-/**
- * Evaluates a decision block ElementNode (`<if>`, `<unless>`, `<match>`) and returns
- * the winning branch's child nodes (not yet recursively evaluated).
- */
-export function evaluateDecisionElement(
+export const INTERNAL_CLASS_MARKER_TAG = "__buntic_class__";
+
+function evaluateIfBranchNodes(
   node: ElementNode,
+  attrs: Record<string, string>,
   context: Record<string, unknown>,
   fallbackHtml: string,
   diag?: DirectiveDiagnosticContext
 ): TemplateNode[] {
-  const attrs = attrsToRecord(node, "");
-  const { snippet, openTag } = getNodeSourceSlice(fallbackHtml, node);
+  const matchers = parseAndValidateMatchers(attrs, node, fallbackHtml, diag);
+  const val = evalDirectiveExpr(attrs.is, context, node, fallbackHtml, diag);
+  const passed = matchers.hasMatcher ? matchesValue(val, matchers) : isTruthy(val);
 
-  if (!attrs.is || !attrs.is.trim()) {
-    throw buildError({
-      message: `[Buntic] <${node.tagLower}> tag requires an "is" attribute.`,
-      hint: `Example: <${node.tagLower} is="condition">...</${node.tagLower}>.`,
-      snippet,
-      openTag,
-      fallbackHtml,
-      fallbackOffset: node.start,
-      diag,
-    });
-  }
-
-  if (node.tagLower === "if") {
-    const matchers = parseAndValidateMatchers(attrs, node, fallbackHtml, diag);
-    const val = evalDirectiveExpr(attrs.is, context, node, fallbackHtml, diag);
-    const passed = matchers.hasMatcher ? matchesValue(val, matchers) : isTruthy(val);
-
-    const bodyNodes: TemplateNode[] = [];
-    let elseNode: ElementNode | undefined;
-    for (const child of node.children) {
-      if (child.type === "element" && child.tagLower === "else" && !elseNode) {
-        elseNode = child;
-      } else {
-        bodyNodes.push(child);
-      }
+  const bodyNodes: TemplateNode[] = [];
+  let elseNode: ElementNode | undefined;
+  for (const child of node.children) {
+    if (child.type === "element" && child.tagLower === "else" && !elseNode) {
+      elseNode = child;
+    } else {
+      bodyNodes.push(child);
     }
-
-    return passed
-      ? trimBranchNodes(bodyNodes)
-      : elseNode
-        ? trimBranchNodes(elseNode.children)
-        : [];
   }
 
-  if (node.tagLower === "unless") {
-    const matchers = parseAndValidateMatchers(attrs, node, fallbackHtml, diag);
-    const val = evalDirectiveExpr(attrs.is, context, node, fallbackHtml, diag);
-    const condition = matchers.hasMatcher ? matchesValue(val, matchers) : isTruthy(val);
-    return !condition ? trimBranchNodes(node.children) : [];
-  }
+  return passed
+    ? trimBranchNodes(bodyNodes)
+    : elseNode
+      ? trimBranchNodes(elseNode.children)
+      : [];
+}
 
-  // <match is="...">
+function evaluateMatchBranchNodes(
+  node: ElementNode,
+  attrs: Record<string, string>,
+  context: Record<string, unknown>,
+  fallbackHtml: string,
+  diag?: DirectiveDiagnosticContext
+): TemplateNode[] {
   const cases: Array<{ node: ElementNode; matchers: ParsedValueMatchers }> = [];
   let elseNode: ElementNode | undefined;
   let noneNode: ElementNode | undefined;
@@ -362,7 +347,7 @@ export function evaluateDecisionElement(
       if (!matchers.hasMatcher) {
         const caseSlice = getNodeSourceSlice(fallbackHtml, child);
         throw buildError({
-          message: `[Buntic] <case> tag inside <match> requires a value matcher attribute.`,
+          message: `[Buntic] <case> tag inside <${node.tagLower}> requires a value matcher attribute.`,
           hint: `Specify one of: string="...", number="...", boolean="true|false", or min="..." / max="...".`,
           snippet: caseSlice.snippet,
           openTag: caseSlice.openTag,
@@ -399,14 +384,219 @@ export function evaluateDecisionElement(
 }
 
 /**
- * Resolves all decision blocks (`<if>`, `<unless>`, `<match>`) and conditional `if="..."`
- * attributes across an AST node array.
+ * Evaluates a decision block ElementNode (`<if>`, `<unless>`, `<match>`) and returns
+ * the winning branch's child nodes (not yet recursively evaluated).
+ */
+export function evaluateDecisionElement(
+  node: ElementNode,
+  context: Record<string, unknown>,
+  fallbackHtml: string,
+  diag?: DirectiveDiagnosticContext
+): TemplateNode[] {
+  const attrs = attrsToRecord(node, "");
+  const { snippet, openTag } = getNodeSourceSlice(fallbackHtml, node);
+
+  if (!attrs.is || !attrs.is.trim()) {
+    throw buildError({
+      message: `[Buntic] <${node.tagLower}> tag requires an "is" attribute.`,
+      hint: `Example: <${node.tagLower} is="condition">...</${node.tagLower}>.`,
+      snippet,
+      openTag,
+      fallbackHtml,
+      fallbackOffset: node.start,
+      diag,
+    });
+  }
+
+  if (node.tagLower === "if") {
+    return evaluateIfBranchNodes(node, attrs, context, fallbackHtml, diag);
+  }
+
+  if (node.tagLower === "unless") {
+    const matchers = parseAndValidateMatchers(attrs, node, fallbackHtml, diag);
+    const val = evalDirectiveExpr(attrs.is, context, node, fallbackHtml, diag);
+    const condition = matchers.hasMatcher ? matchesValue(val, matchers) : isTruthy(val);
+    return !condition ? trimBranchNodes(node.children) : [];
+  }
+
+  // <match is="...">
+  return evaluateMatchBranchNodes(node, attrs, context, fallbackHtml, diag);
+}
+
+/**
+ * Evaluates a `<class is="...">` directive element (supporting both `<match>`-style
+ * `<case>` branches and boolean `<if>`-style shorthand) and returns its winning nodes.
+ */
+export function evaluateClassDecisionNodes(
+  node: ElementNode,
+  context: Record<string, unknown>,
+  fallbackHtml: string,
+  diag?: DirectiveDiagnosticContext
+): TemplateNode[] {
+  const attrs = attrsToRecord(node, "");
+  const { snippet, openTag } = getNodeSourceSlice(fallbackHtml, node);
+
+  if (!attrs.is || !attrs.is.trim()) {
+    throw buildError({
+      message: `[Buntic] <class> tag requires an "is" attribute.`,
+      hint: `Example: <class is="active">success<else>error</else></class> or <class is="status"><case string="ok">success</case></class>.`,
+      snippet,
+      openTag,
+      fallbackHtml,
+      fallbackOffset: node.start,
+      diag,
+    });
+  }
+
+  const hasMatchBranches = node.children.some(
+    (child) =>
+      child.type === "element" &&
+      (child.tagLower === "case" || child.tagLower === "none" || child.tagLower === "default")
+  );
+
+  if (hasMatchBranches) {
+    return evaluateMatchBranchNodes(node, attrs, context, fallbackHtml, diag);
+  }
+
+  return evaluateIfBranchNodes(node, attrs, context, fallbackHtml, diag);
+}
+
+export function extractClassTokensFromNodes(
+  nodes: TemplateNode[],
+  originNode: ElementNode,
+  fallbackHtml: string,
+  diag?: DirectiveDiagnosticContext
+): string {
+  const parts: string[] = [];
+
+  for (const child of nodes) {
+    if (child.type === "comment") continue;
+    if (child.type === "text") {
+      const cleaned = child.value.trim();
+      if (cleaned) parts.push(cleaned);
+      continue;
+    }
+    if (child.type === "element") {
+      const { snippet, openTag } = getNodeSourceSlice(fallbackHtml, originNode);
+      throw buildError({
+        message: `[Buntic] <class> can only produce class name text, found <${child.tag}>.`,
+        hint: `Place class names directly inside <class>, <case>, <else>, <none>, or <default> without HTML element tags.`,
+        snippet,
+        openTag,
+        fallbackHtml,
+        fallbackOffset: originNode.start,
+        diag,
+      });
+    }
+  }
+
+  return mergeClasses(undefined, parts.join(" "));
+}
+
+export function createClassMarkerNode(originNode: ElementNode, classTokens: string): ElementNode {
+  return {
+    type: "element",
+    tag: INTERNAL_CLASS_MARKER_TAG,
+    tagLower: INTERNAL_CLASS_MARKER_TAG,
+    attrs: [{ name: "value", value: classTokens, hasValue: true, quote: '"' }],
+    selfClosing: true,
+    isVoid: false,
+    children: [],
+    start: originNode.start,
+    openTagEnd: originNode.openTagEnd,
+    end: originNode.end,
+    openTagRaw: originNode.openTagRaw,
+  };
+}
+
+/**
+ * Extracts and removes direct `__buntic_class__` marker nodes from `nodes`, returning the
+ * combined class tokens and remaining nodes (cleaning redundant blank lines around removed markers).
+ */
+export function extractClassMarkers(nodes: TemplateNode[]): {
+  classTokens: string;
+  remainingNodes: TemplateNode[];
+} {
+  let hasMarker = false;
+  for (const n of nodes) {
+    if (n.type === "element" && n.tagLower === INTERNAL_CLASS_MARKER_TAG) {
+      hasMarker = true;
+      break;
+    }
+  }
+  if (!hasMarker) {
+    return { classTokens: "", remainingNodes: nodes };
+  }
+
+  const collected: string[] = [];
+  const remaining: TemplateNode[] = [];
+
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    if (node.type === "element" && node.tagLower === INTERNAL_CLASS_MARKER_TAG) {
+      const val = getAttr(node, "value");
+      if (val) collected.push(val);
+
+      // Collapse redundant whitespace-only line left behind by a standalone <class> tag
+      const prev = remaining.length > 0 ? remaining[remaining.length - 1] : undefined;
+      const next = i + 1 < nodes.length ? nodes[i + 1] : undefined;
+      if (
+        prev?.type === "text" &&
+        /^[ \t]*\r?\n[ \t]*$/.test(prev.value) &&
+        next?.type === "text" &&
+        /^\r?\n/.test(next.value)
+      ) {
+        remaining.pop();
+      } else if (
+        prev?.type === "text" &&
+        /\r?\n[ \t]*$/.test(prev.value) &&
+        next?.type === "text" &&
+        /^[ \t]*\r?\n/.test(next.value)
+      ) {
+        prev.value = prev.value.replace(/\r?\n[ \t]*$/, "");
+      }
+      continue;
+    }
+    remaining.push(node);
+  }
+
+  return {
+    classTokens: mergeClasses(undefined, collected.join(" ")),
+    remainingNodes: remaining,
+  };
+}
+
+export function assertNoStrayClassMarkers(
+  nodes: TemplateNode[],
+  fallbackHtml: string,
+  diag?: DirectiveDiagnosticContext
+): void {
+  for (const node of nodes) {
+    if (node.type === "element" && node.tagLower === INTERNAL_CLASS_MARKER_TAG) {
+      const { snippet, openTag } = getNodeSourceSlice(fallbackHtml, node);
+      throw buildError({
+        message: `[Buntic] <class> tag must be placed inside a parent HTML element or <component>.`,
+        hint: `Move <class is="..."> inside the element or <component> whose class attribute you want to extend.`,
+        snippet: snippet.replace(INTERNAL_CLASS_MARKER_TAG, "class"),
+        openTag: openTag.replace(INTERNAL_CLASS_MARKER_TAG, "class"),
+        fallbackHtml,
+        fallbackOffset: node.start,
+        diag,
+      });
+    }
+  }
+}
+
+/**
+ * Resolves all decision blocks (`<if>`, `<unless>`, `<match>`, `<class>`) and conditional
+ * `if="..."` attributes across an AST node array.
  */
 export function resolveConditionalsNodes(
   nodes: TemplateNode[],
   context: Record<string, unknown>,
   fallbackHtml: string,
-  diag?: DirectiveDiagnosticContext
+  diag?: DirectiveDiagnosticContext,
+  isRootLevel = false
 ): TemplateNode[] {
   const output: TemplateNode[] = [];
 
@@ -419,7 +609,22 @@ export function resolveConditionalsNodes(
     if (node.tagLower === "if" || node.tagLower === "unless" || node.tagLower === "match") {
       const chosen = evaluateDecisionElement(node, context, fallbackHtml, diag);
       if (chosen.length > 0) {
-        output.push(...resolveConditionalsNodes(chosen, context, fallbackHtml, diag));
+        output.push(...resolveConditionalsNodes(chosen, context, fallbackHtml, diag, false));
+      }
+      continue;
+    }
+
+    if (node.tagLower === "class") {
+      const chosen = evaluateClassDecisionNodes(node, context, fallbackHtml, diag);
+      if (chosen.length > 0) {
+        const resolvedChosen = resolveConditionalsNodes(chosen, context, fallbackHtml, diag, false);
+        const interpolatedChosen = resolvedChosen.map((n) =>
+          n.type === "text" ? { ...n, value: interpolateTemplate(n.value, context, { diag }) } : n
+        );
+        const tokens = extractClassTokensFromNodes(interpolatedChosen, node, fallbackHtml, diag);
+        if (tokens) {
+          output.push(createClassMarkerNode(node, tokens));
+        }
       }
       continue;
     }
@@ -429,9 +634,19 @@ export function resolveConditionalsNodes(
     }
 
     if (node.children.length > 0) {
-      node.children = resolveConditionalsNodes(node.children, context, fallbackHtml, diag);
+      const resolvedChildren = resolveConditionalsNodes(node.children, context, fallbackHtml, diag, false);
+      const { classTokens, remainingNodes } = extractClassMarkers(resolvedChildren);
+      if (classTokens) {
+        const merged = mergeClasses(getAttr(node, "class"), classTokens);
+        if (merged) setAttr(node, "class", merged);
+      }
+      node.children = remainingNodes;
     }
     output.push(node);
+  }
+
+  if (isRootLevel) {
+    assertNoStrayClassMarkers(output, fallbackHtml, diag);
   }
 
   return output;
@@ -446,7 +661,7 @@ export function resolveConditionals(
   diag?: DirectiveDiagnosticContext
 ): string {
   const ast = parseHtmlAst(html);
-  const resolved = resolveConditionalsNodes(ast, context, html, diag);
+  const resolved = resolveConditionalsNodes(ast, context, html, diag, true);
   return serializeHtmlAst(resolved);
 }
 
@@ -670,7 +885,10 @@ export function extractReferencedVars(nodes: TemplateNode[]): Set<string> {
             const lower = attr.name.toLowerCase();
             if (
               lower === "if" ||
-              ((node.tagLower === "if" || node.tagLower === "unless" || node.tagLower === "match") &&
+              ((node.tagLower === "if" ||
+                node.tagLower === "unless" ||
+                node.tagLower === "match" ||
+                node.tagLower === "class") &&
                 lower === "is") ||
               (node.tagLower === "each" && lower === "in")
             ) {
