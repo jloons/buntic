@@ -363,4 +363,96 @@ describe("Unified HTML Mini-AST, Nesting, Single-Root & Attribute Merging", () =
     );
     expect(rendered).toBe('<div class="box-wrap">outer <box>inner</box> end</div>');
   });
+
+  test("supports multiple named slots (slot='...') in HTML components while preserving elements and fallbacks", async () => {
+    const root = makeProject();
+
+    writeFileSync(
+      join(root, "src/components/modal.html"),
+      `<dialog class="modal" id="{{ id }}">
+  <div class="header"><slot name="header"><h4>{{ title }}</h4></slot></div>
+  <div class="body"><slot></slot></div>
+  <div class="buttons">
+    <button class="cancel">Cancel</button>
+    <slot name="buttons"></slot>
+  </div>
+</dialog>`,
+      "utf8"
+    );
+
+    const config = await resolveConfig(root);
+    const engine = new TemplateEngine(config);
+
+    // 1. Named slot accumulates multiple buttons, removes slot="buttons", keeps <slot name="header"> fallback
+    const rendered = await engine.renderPage(
+      `<component src="modal.html" id="add-worker" title="Add Worker">
+        <class is="isOpen">open-modal</class>
+        <p>Form body for {{ $['worker-name'] ?? 'Guest' }}</p>
+        <button slot="buttons">Save Draft</button>
+        <if is="canAdd">
+          <button slot="buttons" type="submit">Add</button>
+        </if>
+      </component>`,
+      join(root, "src/pages/workers.html"),
+      { isOpen: true, canAdd: true, "worker-name": "Cortex" }
+    );
+
+    expect(rendered).toContain('<dialog class="modal open-modal" id="add-worker">');
+    expect(rendered).toContain('<div class="header"><h4>Add Worker</h4></div>');
+    expect(rendered).toContain('<div class="body"><p>Form body for Cortex</p></div>');
+    expect(rendered).toContain('<button>Save Draft</button>\n<button type="submit">Add</button>');
+    expect(rendered).not.toContain('slot="buttons"');
+    expect(rendered).not.toContain("open-modal</");
+
+    // 2. Named slot fallback when no buttons passed and custom header passed
+    const renderedHeaderOnly = await engine.renderPage(
+      `<component src="modal.html" id="info" title="Ignored">
+        <span slot="header">Custom Header</span>
+        <p>Only body</p>
+      </component>`,
+      join(root, "src/pages/info.html"),
+      {}
+    );
+
+    expect(renderedHeaderOnly).toContain('<div class="header"><span>Custom Header</span></div>');
+    expect(renderedHeaderOnly).not.toContain("Ignored");
+    expect(renderedHeaderOnly).toContain('<div class="body"><p>Only body</p></div>');
+  });
+
+  test("does not steal slot='...' belonging to nested Web Components inside HTML component default slot", async () => {
+    const root = makeProject();
+
+    writeFileSync(
+      join(root, "src/components/panel.html"),
+      `<section class="panel"><header><slot name="title"></slot></header><main><slot></slot></main></section>`,
+      "utf8"
+    );
+    writeFileSync(
+      join(root, "src/components/mini-card.ts"),
+      `export class MiniCard extends HTMLElement {} customElements.define("mini-card", MiniCard);`,
+      "utf8"
+    );
+    writeFileSync(
+      join(root, "src/components/mini-card.html"),
+      `<div><slot name="title">Default</slot><slot></slot></div>`,
+      "utf8"
+    );
+
+    const config = await resolveConfig(root);
+    const engine = new TemplateEngine(config);
+
+    const rendered = await engine.renderPage(
+      `<!doctype html><html><head></head><body>
+        <component src="panel.html">
+          <h2 slot="title">Panel Title</h2>
+          <mini-card><span slot="title">WC Title</span><p>WC Body</p></mini-card>
+        </component>
+      </body></html>`,
+      join(root, "src/pages/index.html")
+    );
+
+    expect(rendered).toContain("<header><h2>Panel Title</h2></header>");
+    expect(rendered).toContain('<mini-card>\n<template shadowrootmode="open">');
+    expect(rendered).toContain('<span slot="title">WC Title</span>');
+  });
 });

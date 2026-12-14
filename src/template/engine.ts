@@ -30,6 +30,7 @@ import {
   mergeClasses,
   mergeRootAttributes,
   parseHtmlAst,
+  removeAttr,
   serializeHtmlAst,
   setAttr,
   walkElements,
@@ -796,10 +797,49 @@ export class TemplateEngine {
         : [];
     const { classTokens: componentClassTokens, remainingNodes: nonClassChildren } =
       extractClassMarkers(rawEvaluatedChildren);
-    const evaluatedChildren =
-      nonClassChildren.length > 0 ? trimBranchNodes(nonClassChildren) : [];
 
     const compContext: TemplateContext = { ...state.context, ...props };
+
+    // Discover named slots declared in the component template
+    const compSlotNames = new Set<string>();
+    walkElements(compAst, (el) => {
+      if (el.tagLower === "slot") {
+        const name = getAttr(el, "name");
+        if (name) {
+          const resolvedName = interpolateTemplate(name, compContext, {
+            diag: {
+              filePath: compPath,
+              source: rawCompTemplate,
+              projectRoot: this.config.root,
+            },
+          }).trim();
+          if (resolvedName) compSlotNames.add(resolvedName);
+        }
+      }
+    });
+
+    const namedNodes = new Map<string, TemplateNode[]>();
+    const defaultRawNodes: TemplateNode[] = [];
+
+    for (const child of nonClassChildren) {
+      if (child.type === "element" && hasAttr(child, "slot")) {
+        const slotName = (getAttr(child, "slot") ?? "").trim();
+        if (compSlotNames.has(slotName)) {
+          removeAttr(child, "slot");
+          const existing = namedNodes.get(slotName) ?? [];
+          if (existing.length > 0) {
+            existing.push({ type: "text", value: "\n", start: -1, end: -1 });
+          }
+          existing.push(child);
+          namedNodes.set(slotName, existing);
+          continue;
+        }
+      }
+      defaultRawNodes.push(child);
+    }
+
+    const evaluatedChildren =
+      defaultRawNodes.length > 0 ? trimBranchNodes(defaultRawNodes) : [];
 
     const evaluatedCompNodes = await this.evaluateNodes(compAst, {
       context: compContext,
@@ -807,7 +847,7 @@ export class TemplateEngine {
       sourceHtml: rawCompTemplate,
       originalSource: rawCompTemplate,
       depth: state.depth + 1,
-      slots: { defaultNodes: evaluatedChildren },
+      slots: { defaultNodes: evaluatedChildren, namedNodes },
     });
 
     // Merge forwarded HTML attributes (class, style, id, role, data-*, aria-*) onto root
