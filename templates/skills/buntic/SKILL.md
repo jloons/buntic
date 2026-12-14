@@ -20,7 +20,7 @@ Esta skill proporciona las directrices maestras, sintaxis declarativa y reglas d
 2. **URLs Limpias por Archivo:** Cada archivo en `pages/` genera una URL limpia sin extensión `.html` (ej. `pages/acerca.html` &rarr; `/acerca` &rarr; `dist/acerca/index.html`).
 3. **Usa `&` para estilizar el elemento raíz en Scoped CSS:** Tanto en `<style scoped>` como en archivos `.css` hermanos (`.html` + `.css`), todo selector **sin `&`** (o `:host`) se compila como descendiente (`.bs-xxxx .clase`) y **NO aplica al elemento raíz**. Para estilizar la raíz o sus estados escribe siempre `& { ... }`, `&:hover { ... }`, `&:hover .hijo { ... }` o `&.activo { ... }` — nunca `.clase-raiz { ... }`.
 4. **Raíz Única en Componentes y Regla 1:1 de Web Components:** Todo componente `.html` y `.svg` debe tener **un único elemento raíz** (tener 0 o >1 elementos raíz lanza `BunticTemplateError`). Los atributos `class` (fusionado y deduplicado), `style` (concatenado), `id`, `role`, `data-*` y `aria-*` pasados en `<component>` se aplican automáticamente a la raíz (salvo que el template los interpole con `{{ ... }}`); el resto de atributos (`title`, `msg`, etc.) quedan como props de datos. Para Web Components: un archivo `.ts`/`.js` por tag (`counter-button.ts` &rarr; `<counter-button>`), y su `.html` hermano puede usar opcionalmente `<template class="...">` como raíz única explícita para fusionar clases/atributos al host (si se omite `<template>`, la raíz queda implícita).
-5. **Espacios de Nombres Reservados y Acceso a Loaders:** `params`, `props`, `env`, `seo`, `feed`. No los uses como identificadores en `data/*.json`. En plantillas HTML, los datos devueltos por un loader `.data.ts` (estático o dinámico) se consumen siempre bajo `props.*` (ej. `{{ props.product.name }}`, `<each in="props.featured">`, `{{ props.page.currentPage }}`) y los parámetros de ruta bajo `params.*`.
+5. **Espacios de Nombres Reservados y Acceso a Loaders:** `params`, `props`, `env`, `$`, `seo`, `feed`. No los uses como identificadores en `data/*.json`. En plantillas HTML, los datos devueltos por un loader `.data.ts` (estático o dinámico) se consumen siempre bajo `props.*` (ej. `{{ props.product.name }}`, `<each in="props.featured">`, `{{ props.page.currentPage }}`), los parámetros de ruta bajo `params.*` y claves raíz con caracteres especiales vía `$['clave-con-guion']`.
 6. **No uses `<img>` crudo cuando optimices ni `<photo>` para SVG:** Usa `<photo>` exclusivamente para imágenes rasterizadas (compresión WebP, dimensiones anti-CLS automáticas y `srcset`). Para gráficos vectoriales SVG usa `<component src="...svg" />` cuando necesites estilizarlos inline (colores vía `currentColor`, clases o accesibilidad) o `<img src="/icono.svg">` apuntando a `public/` para SVGs estáticos externos.
 7. **No dupliques metadatos en `<head>`:** Usa la etiqueta `<seo>` en la página o el objeto `seo` en el loader hermano para que Buntic genere los metatags OpenGraph, Twitter y canonical consolidados.
 8. **Tokens de color en variables CSS:** Centraliza colores en un archivo dedicado (ej. `src/styles/colors.css` importado con `@import "./colors.css";` desde `src/styles/main.css`) y evita colores hardcodeados en componentes y páginas.
@@ -90,8 +90,11 @@ mi-proyecto/
 ### 2. Componentes (`<component>`)
 Todos los componentes soportan **anidamiento arbitrario** (`<component>` dentro de `<component>`, con `<style scoped>` arriba o debajo de `<slot>`), exigen **raíz única** y fusionan `class`, `style`, `id`, `role`, `data-*` y `aria-*` sobre el elemento raíz:
 ```html
-<!-- Componente estático HTML (clases y data-* fusionados en la raíz; title/description como props) -->
+<!-- Componente estático HTML (clases y data-* fusionados en la raíz; múltiples slots nombrados con slot="...") -->
 <component src="../components/card.html" class="featured" data-id="1" title="Rápido" description="Sin dependencias">
+  <class is="isPrimary">primary<else>secondary</else></class>
+  <button slot="actions">Guardar</button>
+  <button slot="actions">Publicar</button>
   <component src="../components/button.html" class="primary">Ver más</component>
 </component>
 
@@ -153,8 +156,8 @@ Inyecta en `<head>` el `<title>`, `<link rel="canonical">`, OpenGraph y Twitter 
 </each>
 ```
 
-### 6. Decisiones y Renderizado Condicional (`<if>`, `<unless>`, `<match>` y atributo `if`)
-Todas las etiquetas de control de flujo son de **una sola palabra** (sin guiones, evitando colisiones con Web Components) y soportan **expresiones seguras en `is="..."`** (sin `{{ }}`, sin `eval`: `!`, `===`, `!==`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, paréntesis, rutas anidadas y `.length`) así como **atributos literales tipados estrictos** (`string`, `number`, `boolean`, `min`, `max`):
+### 6. Decisiones, Clases Dinámicas y Expresiones (`<if>`, `<unless>`, `<match>`, `<class>` y `{{ ... }}`)
+Todas las etiquetas de control de flujo son de **una sola palabra** (sin guiones, evitando colisiones con Web Components) y soportan **expresiones seguras en `is="..."` y `{{ ... }}`** (sin `eval`: `!`, `===`, `!==`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `??`, `? :`, paréntesis, acceso `[...]` / `$['clave']`, rutas anidadas y `.length`; con *truthiness* híbrido donde `0` y `[]` son *falsy*) así como **atributos literales tipados estrictos** (`string`, `number`, `boolean`, `min`, `max`):
 
 ```html
 <!-- Atributo condicional: elimina la etiqueta si la expresión es falsa -->
@@ -197,8 +200,18 @@ Todas las etiquetas de control de flujo son de **una sola palabra** (sin guiones
   <default>Invitado</default>
 </match>
 
-<!-- Operador de respaldo en texto -->
-<p>Autor: {{ author ?? "Anónimo" }}</p>
+<!-- Clases dinámicas acumulables con <class> (modo <match> o atajo booleano) -->
+<div class="card">
+  <class is="active">success<else>error</else></class>
+  <class is="state">
+    <case number="0">online</case>
+    <default>offline</default>
+  </class>
+</div>
+
+<!-- Expresiones inline y acceso $['clave'] en {{ ... }} -->
+<p class="{{ active ? 'ok' : 'warn' }}">Autor: {{ author ?? fallback ?? "Anónimo" }}</p>
+<span if="$['user-sessions'] < $['user-max-sessions']">Disponible</span>
 ```
 
 ### 7. Estilos Scoped Encapsulados (`<style scoped>` y archivos `.css` hermanos)

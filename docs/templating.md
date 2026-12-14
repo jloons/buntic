@@ -1,6 +1,6 @@
 # 📑 Guía de Plantillas y Componentes en Buntic
 
-Buntic utiliza HTML estándar complementado con etiquetas especiales de tiempo de compilación de una sola palabra (`<layout>`, `<component>`, `<slot>`, `<each>`, `<if>`, `<unless>`, `<match>`, `<case>`, `<else>`, `<none>`, `<default>`) procesadas a velocidad nativa con el runtime de Bun sin entrar en conflicto con Web Components (que requieren guion) ni con HTML5/SVG.
+Buntic utiliza HTML estándar complementado con etiquetas especiales de tiempo de compilación de una sola palabra (`<layout>`, `<component>`, `<slot>`, `<each>`, `<if>`, `<unless>`, `<match>`, `<case>`, `<class>`, `<else>`, `<none>`, `<default>`) procesadas a velocidad nativa con el runtime de Bun sin entrar en conflicto con Web Components (que requieren guion) ni con HTML5/SVG.
 
 ---
 
@@ -128,6 +128,31 @@ Uso:
 <!-- Resultado en la raíz: <div class="card featured" data-id="fast">...</div> -->
 ```
 
+#### Múltiples Slots Nombrados en Componentes (`slot="..."`)
+Los componentes HTML estáticos también soportan múltiples `<slot name="...">` junto al `<slot></slot>` por defecto. En el llamador, asigna elementos a un slot con el atributo `slot="nombre"` (los elementos se conservan completos sin el atributo `slot` y se acumulan en orden si varios comparten el mismo slot):
+
+```html
+<!-- components/modal.html -->
+<dialog class="modal" id="{{ id }}">
+  <div class="header"><slot name="header"><h4>{{ title }}</h4></slot></div>
+  <div class="body"><slot></slot></div>
+  <div class="buttons">
+    <button class="cancel">Cancelar</button>
+    <slot name="buttons"></slot>
+  </div>
+</dialog>
+
+<!-- pages/workers.html -->
+<component src="../components/modal.html" id="add-worker" title="Add Worker">
+  <p>Contenido principal para el slot por defecto.</p>
+  <button slot="buttons">Guardar borrador</button>
+  <button slot="buttons" type="submit">Agregar</button>
+</component>
+```
+
+> [!TIP]
+> Si el llamador no envía ningún elemento para un `<slot name="...">`, se renderiza su contenido fallback interno (`<h4>{{ title }}</h4>`). Además, los slots de Web Components (`.ts`) anidados dentro del slot por defecto conservan intacto su `slot="..."` para el Shadow DOM.
+
 ### 2.2 Gráficos e Iconos SVG Inline (`icons/*.svg`):
 Al referenciar un archivo `.svg`:
 1. **Inyección Inline Limpia:** elimina automáticamente prólogos XML (`<?xml ...?>`) y doctypes para mantener HTML5 válido.
@@ -211,9 +236,12 @@ Cuando una colección puede estar vacía o no definida, `<each>` soporta bloques
 
 ---
 
-## 4. Renderizado Condicional, Expresiones Seguras y `<match>`
+## 4. Renderizado Condicional, Expresiones Seguras, `<match>` y `<class>`
 
-Buntic ofrece un sistema híbrido de decisiones sin `eval`: **expresiones seguras en `is="..."`** (sin `{{ }}`) y **atributos literales tipados/rango** con verificación estricta de tipo (`string`, `number`, `boolean`, `min`, `max`).
+Buntic ofrece un sistema híbrido de decisiones sin `eval`: **expresiones seguras en `is="..."` y `{{ ... }}`** junto con **atributos literales tipados/rango** con verificación estricta de tipo (`string`, `number`, `boolean`, `min`, `max`).
+
+> [!NOTE]
+> **Truthiness híbrido:** En `is="..."`, `if="..."` y ternarios `{{ cond ? a : b }}`, son *falsy* `false`, `undefined`, `null`, `""`, `NaN`, **`0`** (`-0`) y arrays vacíos **`[]`**.
 
 ### Opción A: Atributo condicional `if="..."` (en cualquier etiqueta)
 Elimina **todo el elemento o subcomponente** si la expresión es falsa o vacía:
@@ -230,7 +258,7 @@ Elimina **todo el elemento o subcomponente** si la expresión es falsa o vacía:
 ```
 
 ### Opción B: Bloque condicional `<if is="...">` con `<else>` y `<unless>`
-Soporta anidamiento balanceado, expresiones seguras (`!`, `===`, `!==`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, paréntesis, rutas anidadas y `.length`) y atributos tipados estrictos:
+Soporta anidamiento balanceado, expresiones seguras (`!`, `===`, `!==`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `??`, `? :`, paréntesis, acceso por corchetes `obj["clave"]` / `arr[0]`, contexto raíz `$['clave']`, rutas anidadas y `.length`) y atributos tipados estrictos:
 
 ```html
 <!-- Expresiones seguras en is="..." (sin {{ }}) -->
@@ -285,12 +313,49 @@ Evalúa cada `<case>` en orden y detiene la evaluación en la **primera coincide
 - Si el valor de `is="..."` es `undefined` o `null`: renderiza `<else>` → si no existe, `<default>` → si no existe, nada (`""`).
 - Si el valor está definido pero ningún `<case>` coincide: renderiza `<none>` → si no existe, `<default>` → si no existe, nada (`""`).
 
-### Opción D: Operador de Respaldo (`??`)
-Para textos simples con valor por defecto cuando no necesitas borrar la etiqueta contenedora:
+### Opción D: Clases Condicionales con `<class>`
+Cuando necesitas calcular una o varias clases para un elemento HTML padre o para el elemento raíz de un `<component>` (especialmente en casos multi-estado donde un ternario inline se vuelve largo):
 
 ```html
-<p class="author">Por: {{ author ?? "Anónimo" }}</p>
+<!-- Modo <match> completo (con <case>, <none>, <else>, <default>) -->
+<component src="../components/link-chip.html" href="/tenant/{{ id }}">
+  <class is="active">
+    <case boolean="true">success</case>
+    <default>error</default>
+  </class>
+  <h3 class="id">{{ id }}</h3>
+</component>
+
+<!-- Atajo booleano + múltiples <class> acumulables sobre un mismo padre -->
+<div class="card">
+  <class is="active">success<else>error</else></class>
+  <class is="connection.state">
+    <case number="0">online</case>
+    <case number="1">offline</case>
+    <default>reconnecting</default>
+  </class>
+  <class is="featured">is-featured</class>
+  <h3>{{ name }}</h3>
+</div>
 ```
+
+- Puedes colocar **varios `<class>` hermanos** sobre el mismo elemento HTML o `<component>`: sus clases resultantes se suman y deduplican sobre `class`.
+- Se elimina del HTML resultante al compilar (no entra dentro de `<slot></slot>`).
+- Requiere estar dentro de un elemento HTML o `<component>` padre (colocarlo en la raíz de una página o directo bajo `<layout>` lanza `BunticTemplateError`).
+
+### Opción E: Expresiones Inline y Respaldo en `{{ ... }}`
+Dentro de cualquier texto o atributo puedes usar expresiones seguras inline con ternario (`? :`), nullish coalescing (`??`), comparaciones, acceso por corchetes y el contexto raíz `$` (por ejemplo para claves con guiones):
+
+```html
+<component src="../components/link-chip.html" class="{{ active ? 'success' : 'error' }}">
+  <p class="author">Por: {{ author ?? fallbackAuthor ?? "Anónimo" }}</p>
+  <span>{{ count ? count : "Sin elementos" }}</span>
+  <span>{{ $['user-max-sessions'] > $['user-sessions'] ? "Disponible" : "Lleno" }}</span>
+</component>
+```
+
+> [!TIP]
+> Si necesitas interpolar directamente una clave simple con guion (ej. `{{ card-title }}`), Buntic mantiene la búsqueda directa en contexto cuando no hay operadores; para comparaciones u operaciones con claves que contengan guiones o espacios, usa `$['clave-con-guion']` o `obj['clave-con-guion']`. Si una interpolación resuelve a un objeto plano, Buntic emite una advertencia en consola para ayudarte a detectar propiedades faltantes.
 
 ---
 

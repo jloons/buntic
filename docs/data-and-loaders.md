@@ -130,6 +130,7 @@ Para evitar sobreescritura accidental o choques de variables en tus plantillas H
 - `params`: Parámetros de la URL actual.
 - `props`: Propiedades inyectadas por el loader de la página.
 - `env`: Variables de entorno públicas.
+- `$`: Alias al contexto raíz actual en expresiones (útil para claves con guion como `$['user-sessions']`).
 - `seo`: Metadatos reservados para motores de búsqueda y redes sociales.
 - `feed`: Datos reservados para generadores RSS y Atom.
 
