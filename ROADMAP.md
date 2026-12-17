@@ -4,9 +4,9 @@ Este documento define la visión técnica y las etapas de desarrollo planificada
 
 ---
 
-## 📍 Estado Actual: v0.5.0 (Mini-AST HTML Unificado, Fusión de Clases/Atributos y `buntic update`)
+## 📍 Estado Actual: v0.6.0 (Expresiones Inline, Contexto `$`, Directiva `<class>` y Named Slots)
 
-Buntic cuenta con un motor de compilación basado en un **mini-AST HTML unificado sin dependencias**, cobertura de pruebas completa (175+ tests pasando) y cero dependencias de terceros:
+Buntic cuenta con un motor de compilación basado en un **mini-AST HTML unificado sin dependencias**, cobertura de pruebas completa (185+ tests pasando) y cero dependencias de terceros:
 
 - [x] **Mini-AST HTML Unificado y Motor de Plantillas Declarativo:**
   - Parser y serializador HTML balanceado único (`src/template/html-ast.ts`) compartido por todas las etiquetas (`<layout>`, `<component>`, `<slot>`, `<each>`, `<if>`, `<unless>`, `<match>`, `<style scoped>`, Web Components DSD, `<photo>` y `<seo>`), inmune a comentarios HTML, bloques `<script>`/`<style>` y operadores `>` dentro de comillas.
