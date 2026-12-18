@@ -1,6 +1,11 @@
-import { join, resolve, dirname } from "node:path";
+import { join, resolve, dirname, relative } from "node:path";
 import { readdirSync, statSync, existsSync, readFileSync } from "node:fs";
 import { WebComponentRegistry } from "./web-components.ts";
+
+export interface VirtualFileSystemOptions {
+  /** Directories whose TS/JS files should never be auto-registered as Web Components */
+  nonComponentDirs?: string[];
+}
 
 /**
  * Checks whether a path or filename should be ignored by VFS and the dev file watcher.
@@ -58,15 +63,56 @@ export function isIgnoredPath(filePathOrName: string): boolean {
 export class VirtualFileSystem {
   public root: string;
   public registry: WebComponentRegistry = new WebComponentRegistry();
+  private nonComponentDirs: string[] = [];
   private knownFiles: Set<string> = new Set();
   private knownDirs: Set<string> = new Set();
   private pathCache: Map<string, string> = new Map();
   private contentCache: Map<string, string> = new Map();
   private jsonCache: Map<string, any> = new Map();
 
-  constructor(root: string) {
+  constructor(root: string, options?: VirtualFileSystemOptions) {
     this.root = resolve(root);
+    this.nonComponentDirs = (options?.nonComponentDirs ?? []).map((d) => resolve(d));
     this.scan(this.root);
+  }
+
+  private shouldRegisterWebComponent(absPath: string): boolean {
+    if (!/\.(ts|js|tsx|jsx)$/.test(absPath)) return false;
+    const normalized = absPath.replace(/\\/g, "/");
+    const lower = normalized.toLowerCase();
+
+    if (
+      lower.endsWith(".d.ts") ||
+      /\.data\.(ts|js|mjs)$/.test(lower) ||
+      /\.(test|spec)\.(ts|js|tsx|jsx)$/.test(lower) ||
+      /\/buntic\.config\.(ts|js|mjs)$/.test(lower)
+    ) {
+      return false;
+    }
+
+    for (const dir of this.nonComponentDirs) {
+      if (absPath === dir || absPath.startsWith(dir + "/") || absPath.startsWith(dir + "\\")) {
+        return false;
+      }
+    }
+
+    const rel = relative(this.root, absPath).replace(/\\/g, "/");
+    const segments = rel.split("/");
+    const firstOrSecond = segments[0] === "src" ? segments[1] : segments[0];
+    if (
+      firstOrSecond === "pages" ||
+      firstOrSecond === "data" ||
+      firstOrSecond === "storage" ||
+      firstOrSecond === "layouts" ||
+      firstOrSecond === "public" ||
+      firstOrSecond === "scripts" ||
+      firstOrSecond === "lib" ||
+      firstOrSecond === "content"
+    ) {
+      return false;
+    }
+
+    return true;
   }
 
   /**
@@ -91,7 +137,7 @@ export class VirtualFileSystem {
             this.scan(fullPath);
           } else if (stat.isFile()) {
             this.knownFiles.add(fullPath);
-            if (/\.(ts|js|tsx|jsx)$/.test(fullPath)) {
+            if (this.shouldRegisterWebComponent(fullPath)) {
               try {
                 const content = readFileSync(fullPath, "utf-8");
                 this.registry.registerFile(fullPath, content);
@@ -263,7 +309,7 @@ export class VirtualFileSystem {
           this.scan(absPath);
         } else if (stat.isFile()) {
           this.knownFiles.add(absPath);
-          if (isScript) {
+          if (this.shouldRegisterWebComponent(absPath)) {
             try {
               const content = readFileSync(absPath, "utf-8");
               this.registry.registerFile(absPath, content);

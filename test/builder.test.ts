@@ -60,6 +60,11 @@ describe("Builder", () => {
     const hasExternalCssChunk = externalResult.outputFiles.some((f) => f.endsWith(".css"));
     expect(hasExternalCssChunk).toBe(true);
 
+    // Verify no empty 0-byte JS chunks or bogus script tags were emitted
+    const emittedJs = result.outputFiles.filter((f) => f.endsWith(".js"));
+    expect(emittedJs.length).toBe(0);
+    expect(indexHtml).not.toMatch(/<script[^>]+src=["'][^"']*index-[^"']+\.js["']/i);
+
     // Clean up dist
     if (existsSync(outDir)) {
       rmSync(outDir, { recursive: true, force: true });

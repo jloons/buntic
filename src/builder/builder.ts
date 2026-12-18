@@ -1,5 +1,5 @@
 import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import type { PageRouteInfo, ResolvedConfig } from "../types.ts";
 import { PhotoProcessor } from "../assets/photo-tag.ts";
 import { resolveAllRoutes } from "../router/routes.ts";
@@ -8,6 +8,7 @@ import { SeoMetadataEngine } from "../seo/metadata.ts";
 import { generateRobotsTxt } from "../seo/robots.ts";
 import { generateSitemapXml } from "../seo/sitemap.ts";
 import { TemplateEngine } from "../template/engine.ts";
+import { getAttr, parseHtmlAst, serializeHtmlAst, type TemplateNode } from "../template/html-ast.ts";
 import { logWarn } from "../utils/logger.ts";
 import {
   assertNoPublicCollisions,
@@ -81,8 +82,11 @@ export class Builder {
 
     try {
       const stagedEntrypoints = await this.stagePages(routes, stagingDir);
-      const outputFiles = await this.bundleStagedPages(stagedEntrypoints, stagingDir);
-      await this.postProcessHtmlPages(routes);
+      const { outputFiles, emptyChunkNames } = await this.bundleStagedPages(
+        stagedEntrypoints,
+        stagingDir
+      );
+      await this.postProcessHtmlPages(routes, emptyChunkNames);
 
       if (existsSync(this.config.publicDir)) {
         cpSync(this.config.publicDir, this.config.outDir, { recursive: true });
@@ -147,15 +151,21 @@ export class Builder {
   private async bundleStagedPages(
     stagedEntrypoints: string[],
     stagingDir: string
-  ): Promise<string[]> {
+  ): Promise<{ outputFiles: string[]; emptyChunkNames: Set<string> }> {
+    const publicBase =
+      this.config.base && this.config.base !== "/"
+        ? `${this.config.base.replace(/\/+$/, "")}/`
+        : "/";
+
     const buildResult = await Bun.build({
       entrypoints: stagedEntrypoints,
       outdir: this.config.outDir,
       root: stagingDir,
+      publicPath: publicBase,
       minify: this.config.minify,
       naming: {
-        chunk: "[dir]/[name]-[hash].[ext]",
-        asset: "[name]-[hash].[ext]",
+        chunk: "assets/chunks/[dir]/[name]-[hash].[ext]",
+        asset: "assets/chunks/[name]-[hash].[ext]",
         entry: "[dir]/[name].[ext]",
       },
       external: ["/*"],
@@ -168,14 +178,61 @@ export class Builder {
       throw new Error("[Buntic] Bun.build bundling failed.");
     }
 
-    return buildResult.outputs.map((o) => o.path);
+    const outputFiles: string[] = [];
+    const emptyChunkNames = new Set<string>();
+
+    for (const out of buildResult.outputs) {
+      if (out.path.endsWith(".js") && (out.size === 0 || (await out.text()).trim() === "")) {
+        if (existsSync(out.path)) {
+          rmSync(out.path, { force: true });
+        }
+        emptyChunkNames.add(basename(out.path));
+        continue;
+      }
+      outputFiles.push(out.path);
+    }
+
+    return { outputFiles, emptyChunkNames };
   }
 
-  private async postProcessHtmlPages(routes: PageRouteInfo[]): Promise<void> {
+  private stripEmptyChunkScripts(html: string, emptyChunkNames: Set<string>): string {
+    if (emptyChunkNames.size === 0) return html;
+    const ast = parseHtmlAst(html);
+
+    const filterNodes = (nodes: TemplateNode[]): TemplateNode[] => {
+      const out: TemplateNode[] = [];
+      for (const node of nodes) {
+        if (node.type === "element") {
+          if (node.tagLower === "script") {
+            const src = getAttr(node, "src");
+            if (src) {
+              const cleanSrc = src.split(/[?#]/)[0] || "";
+              if (emptyChunkNames.has(basename(cleanSrc))) {
+                continue;
+              }
+            }
+          }
+          if (node.children.length > 0) {
+            node.children = filterNodes(node.children);
+          }
+        }
+        out.push(node);
+      }
+      return out;
+    };
+
+    return serializeHtmlAst(filterNodes(ast));
+  }
+
+  private async postProcessHtmlPages(
+    routes: PageRouteInfo[],
+    emptyChunkNames: Set<string> = new Set()
+  ): Promise<void> {
     for (const route of routes) {
       if (!existsSync(route.outputFilePath)) continue;
 
       let html = await Bun.file(route.outputFilePath).text();
+      html = this.stripEmptyChunkScripts(html, emptyChunkNames);
       html = await this.photoProcessor.processHtml(html, route.templateFilePath);
       html = await this.seoEngine.processSeo(html, {
         templatePath: route.templateFilePath,

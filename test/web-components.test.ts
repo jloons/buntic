@@ -422,4 +422,42 @@ describe("Builder Collision Prevention", () => {
       console.warn = origWarn;
     }
   });
+
+  it("ignores *.data.ts and non-component directories (pages, data, lib) during Web Component scan", async () => {
+    mkdirSync(join(testRoot, "lib"), { recursive: true });
+    writeFileSync(join(testRoot, "pages/our-farm.data.ts"), "export default () => ({});");
+    writeFileSync(join(testRoot, "lib/date-utils.ts"), "export const fmt = (d: string) => d;");
+
+    const warnings: string[] = [];
+    const origWarn = console.warn;
+    console.warn = (...args: any[]) => warnings.push(args.join(" "));
+
+    try {
+      const testConfig: ResolvedConfig = {
+        root: testRoot,
+        pagesDir: join(testRoot, "pages"),
+        layoutsDir: join(testRoot, "layouts"),
+        componentsDir: join(testRoot, "components"),
+        dataDir: join(testRoot, "data"),
+        publicDir: join(testRoot, "public"),
+        storageDir: join(testRoot, "storage"),
+        cacheDir: join(testRoot, ".buntic/cache/images"),
+        outDir: join(testRoot, "dist"),
+        minify: false,
+        port: 3000,
+        cssStrategy: "inline",
+      };
+
+      const engine = new TemplateEngine(testConfig);
+      const unused = engine.getUnusedWebComponents();
+      expect(unused.some((u) => u.tag.includes("our-farm.data") || u.tag.includes("date-utils"))).toBe(
+        false
+      );
+      expect(warnings.some((w) => w.includes("our-farm.data") || w.includes("date-utils"))).toBe(
+        false
+      );
+    } finally {
+      console.warn = origWarn;
+    }
+  });
 });

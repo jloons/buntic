@@ -80,7 +80,15 @@ export class TemplateEngine {
 
   constructor(config: ResolvedConfig) {
     this.config = config;
-    this.vfs = new VirtualFileSystem(this.config.root);
+    this.vfs = new VirtualFileSystem(this.config.root, {
+      nonComponentDirs: [
+        this.config.pagesDir,
+        this.config.dataDir,
+        this.config.storageDir,
+        this.config.layoutsDir,
+        this.config.publicDir,
+      ],
+    });
     this.scopeRegistry = new ScopeRegistry();
     this.cssGraph = new CssDependencyGraph(this.config.root);
     this.registerBuiltInHandlers();
