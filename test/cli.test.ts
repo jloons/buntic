@@ -239,4 +239,12 @@ describe("CLI", () => {
     expect(existsSync(join(projectDir, ".agents/skills/buntic/SKILL.md"))).toBe(false);
     expect(existsSync(join(projectDir, ".buntic/types/index.d.ts"))).toBe(true);
   });
+
+  test("exports generic loader/collection helper types in package index", async () => {
+    const pkgTypes = await import("../src/index.ts");
+    expect(typeof pkgTypes.defineConfig).toBe("function");
+    expect(typeof pkgTypes.getImage).toBe("function");
+    expect(typeof pkgTypes.getCollection).toBe("function");
+    expect(typeof pkgTypes.parseMarkdown).toBe("function");
+  });
 });

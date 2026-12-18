@@ -161,5 +161,20 @@ export function syncProjectTypes(projectRoot: string): boolean {
   }
 
   writeFileSync(versionMarkerPath, `${expectedMarker}\n`, "utf8");
+
+  const tsconfigPath = join(absRoot, "tsconfig.json");
+  if (existsSync(tsconfigPath)) {
+    try {
+      const tsconfigRaw = readFileSync(tsconfigPath, "utf8");
+      if (!tsconfigRaw.includes(".buntic/types")) {
+        console.warn(
+          `\x1b[33m⚠ [Buntic Warning]\x1b[0m tsconfig.json in "${absRoot}" does not map "buntic" to "./.buntic/types/index.d.ts". Add compilerOptions.paths["buntic"] for full TypeScript support without node_modules.`
+        );
+      }
+    } catch {
+      // ignore unreadable tsconfig
+    }
+  }
+
   return true;
 }

@@ -151,11 +151,61 @@ export interface PageInfo {
   outputFilePath: string;   // e.g. "dist/index.html" or "dist/blog/post.html"
 }
 
-export interface StaticPathResult {
-  params: Record<string, string | number>;
-  props?: Record<string, any>;
+export interface StaticPathResult<
+  TParams extends Record<string, string | number> = Record<string, string | number>,
+  TProps extends Record<string, any> = Record<string, any>,
+> {
+  params: TParams;
+  props?: TProps;
   seo?: PageSeo;
   feed?: FeedItem;
+}
+
+export interface StaticProps<TProps extends Record<string, any> = Record<string, any>> {
+  props: TProps;
+  seo?: PageSeo;
+  feed?: FeedItem;
+}
+
+export type DynamicPaths<
+  TParams extends Record<string, string | number> = Record<string, string>,
+  TProps extends Record<string, any> = Record<string, any>,
+> = Array<StaticPathResult<TParams, TProps>>;
+
+export interface PublicConfigSummary {
+  site?: SiteConfig;
+  base?: string;
+  build?: BuildConfig;
+  seo?: SeoConfig;
+  feeds?: FeedsConfig;
+}
+
+export interface GlobalDataLoaderContext {
+  env: Record<string, string>;
+  site?: SiteConfig;
+  config: PublicConfigSummary;
+}
+
+export interface StaticLoaderContext {
+  data: Record<string, any>;
+  env: Record<string, string>;
+  site?: SiteConfig & Record<string, any>;
+  config: PublicConfigSummary;
+  getImage: (options: import("./assets/photo-tag.ts").GetImageOptions) => Promise<
+    import("./assets/photo-tag.ts").GetImageResult
+  >;
+}
+
+export interface DynamicLoaderContext extends StaticLoaderContext {
+  paginate: <T = any>(items: T[], options?: PaginateOptions) => StaticPathResult[];
+}
+
+export interface EndpointContext<
+  TParams extends Record<string, string> = Record<string, string>,
+  TProps extends Record<string, any> = Record<string, any>,
+> extends StaticLoaderContext {
+  params: TParams;
+  props: TProps;
 }
 
 export interface PaginateOptions {
