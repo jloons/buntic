@@ -40,8 +40,15 @@ export {
 } from "./router/routes.ts";
 
 export { AssetCache } from "./assets/cache.ts";
-export { ImageProcessor } from "./assets/image-processor.ts";
-export { PhotoProcessor } from "./assets/photo-tag.ts";
+export { ImageProcessor, type ImageFormat, type ProcessedVariant } from "./assets/image-processor.ts";
+export {
+  PhotoProcessor,
+  type EmittedAsset,
+  type GetImageOptions,
+  type GetImageVariant,
+  type GetImageResult,
+} from "./assets/photo-tag.ts";
+export { getImage } from "./assets/get-image.ts";
 export { StorageManager } from "./storage/loader.ts";
 export {
   OrasClient,

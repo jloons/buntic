@@ -1,6 +1,8 @@
 import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import type { PageRouteInfo, ResolvedConfig } from "../types.ts";
+import { setActivePhotoProcessor } from "../assets/get-image.ts";
+import { mapWithConcurrency } from "../assets/image-processor.ts";
 import { PhotoProcessor } from "../assets/photo-tag.ts";
 import { parseMarkdown } from "../content/markdown.ts";
 import { resolveAllRoutes } from "../router/routes.ts";
@@ -67,56 +69,61 @@ export class Builder {
       throw new Error(`[Buntic] Pages directory not found at: ${this.config.pagesDir}`);
     }
 
-    const globalData = await this.engine.loadData();
-    const routes = await resolveAllRoutes(this.config, globalData);
-
-    if (routes.length === 0) {
-      console.warn(`[Buntic] No HTML pages found in: ${this.config.pagesDir}`);
-      return { success: true, pagesCount: 0, outputFiles: [], durationMs: 0 };
-    }
-
-    assertNoPublicCollisions(this.config, routes);
-    this.prepareEmptyDir(this.config.outDir);
-
-    const stagingDir = join(this.config.root, ".buntic-staging");
-    this.prepareEmptyDir(stagingDir);
-
-    const htmlRoutes = routes.filter((r) => !r.isEndpoint);
-    const endpointRoutes = routes.filter((r) => r.isEndpoint);
-
+    setActivePhotoProcessor(this.photoProcessor);
     try {
-      let outputFiles: string[] = [];
-      if (htmlRoutes.length > 0) {
-        const stagedEntrypoints = await this.stagePages(htmlRoutes, stagingDir);
-        const bundled = await this.bundleStagedPages(stagedEntrypoints, stagingDir);
-        outputFiles = bundled.outputFiles;
-        await this.postProcessHtmlPages(htmlRoutes, bundled.emptyChunkNames);
+      const globalData = await this.engine.loadData();
+      const routes = await resolveAllRoutes(this.config, globalData);
+
+      if (routes.length === 0) {
+        console.warn(`[Buntic] No HTML pages found in: ${this.config.pagesDir}`);
+        return { success: true, pagesCount: 0, outputFiles: [], durationMs: 0 };
       }
 
-      for (const endpoint of endpointRoutes) {
-        mkdirSync(dirname(endpoint.outputFilePath), { recursive: true });
-        await Bun.write(endpoint.outputFilePath, endpoint.endpointBody ?? "");
-        outputFiles.push(endpoint.outputFilePath);
+      assertNoPublicCollisions(this.config, routes);
+      this.prepareEmptyDir(this.config.outDir);
+
+      const stagingDir = join(this.config.root, ".buntic-staging");
+      this.prepareEmptyDir(stagingDir);
+
+      const htmlRoutes = routes.filter((r) => !r.isEndpoint);
+      const endpointRoutes = routes.filter((r) => r.isEndpoint);
+
+      try {
+        let outputFiles: string[] = [];
+        if (htmlRoutes.length > 0) {
+          const stagedEntrypoints = await this.stagePages(htmlRoutes, stagingDir);
+          const bundled = await this.bundleStagedPages(stagedEntrypoints, stagingDir);
+          outputFiles = bundled.outputFiles;
+          await this.postProcessHtmlPages(htmlRoutes, bundled.emptyChunkNames);
+        }
+
+        for (const endpoint of endpointRoutes) {
+          mkdirSync(dirname(endpoint.outputFilePath), { recursive: true });
+          await Bun.write(endpoint.outputFilePath, endpoint.endpointBody ?? "");
+          outputFiles.push(endpoint.outputFilePath);
+        }
+
+        if (existsSync(this.config.publicDir)) {
+          cpSync(this.config.publicDir, this.config.outDir, { recursive: true });
+        }
+
+        await this.emitProcessedAssets();
+        await this.emitSeoArtifacts(htmlRoutes);
+        this.warnUnusedWebComponents();
+
+        return {
+          success: true,
+          pagesCount: routes.length,
+          outputFiles,
+          durationMs: Math.round(performance.now() - startTime),
+        };
+      } finally {
+        if (existsSync(stagingDir)) {
+          rmSync(stagingDir, { recursive: true, force: true });
+        }
       }
-
-      if (existsSync(this.config.publicDir)) {
-        cpSync(this.config.publicDir, this.config.outDir, { recursive: true });
-      }
-
-      await this.emitProcessedAssets();
-      await this.emitSeoArtifacts(htmlRoutes);
-      this.warnUnusedWebComponents();
-
-      return {
-        success: true,
-        pagesCount: routes.length,
-        outputFiles,
-        durationMs: Math.round(performance.now() - startTime),
-      };
     } finally {
-      if (existsSync(stagingDir)) {
-        rmSync(stagingDir, { recursive: true, force: true });
-      }
+      setActivePhotoProcessor(null);
     }
   }
 
@@ -247,8 +254,8 @@ export class Builder {
     routes: PageRouteInfo[],
     emptyChunkNames: Set<string> = new Set()
   ): Promise<void> {
-    for (const route of routes) {
-      if (!existsSync(route.outputFilePath)) continue;
+    await mapWithConcurrency(routes, 4, async (route) => {
+      if (!existsSync(route.outputFilePath)) return;
 
       let html = await Bun.file(route.outputFilePath).text();
       html = this.stripEmptyChunkScripts(html, emptyChunkNames);
@@ -260,7 +267,7 @@ export class Builder {
       });
 
       await Bun.write(route.outputFilePath, html);
-    }
+    });
   }
 
   private async emitProcessedAssets(): Promise<void> {

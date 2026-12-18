@@ -2,6 +2,7 @@ import { existsSync, watch } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Server, ServerWebSocket } from "bun";
 import type { PageRouteInfo, ResolvedConfig } from "../types.ts";
+import { setActivePhotoProcessor } from "../assets/get-image.ts";
 import { PhotoProcessor } from "../assets/photo-tag.ts";
 import { detectPublicCollisions } from "../builder/collisions.ts";
 import { executeStaticLoader, findCoLocatedLoader, resolveAllRoutes } from "../router/routes.ts";
@@ -29,6 +30,7 @@ export function startDevServer(config: ResolvedConfig): DevServerInstance {
   (globalThis as Record<string, unknown>).__BUNTIC_DEV_MODE__ = true;
   const engine = new TemplateEngine(config);
   const photoProcessor = new PhotoProcessor(config);
+  setActivePhotoProcessor(photoProcessor);
   const seoEngine = new SeoMetadataEngine(
     config,
     photoProcessor.imageProcessor,
@@ -122,7 +124,7 @@ export function startDevServer(config: ResolvedConfig): DevServerInstance {
       if (emittedAsset) {
         return new Response(new Uint8Array(emittedAsset.bytes), {
           headers: {
-            "Content-Type": "image/webp",
+            "Content-Type": emittedAsset.contentType || "image/webp",
             "Cache-Control": "public, max-age=31536000, immutable",
           },
         });
@@ -255,6 +257,7 @@ export function startDevServer(config: ResolvedConfig): DevServerInstance {
     port: server.port ?? config.port,
     stop: () => {
       (globalThis as Record<string, unknown>).__BUNTIC_DEV_MODE__ = false;
+      setActivePhotoProcessor(null);
       watcher.close();
       server.stop();
     },

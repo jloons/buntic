@@ -122,4 +122,33 @@ describe("PhotoProcessor (<photo> Tag & WebP Optimization)", () => {
       '<photo> tag must have a "src" (for local files) or a "key" (for remote storage)'
     );
   });
+
+  test("supports format, quality, placeholder='blur', proportional width, and programmatic getImage()", async () => {
+    const config = await resolveConfig(tmpDir);
+    const processor = new PhotoProcessor(config);
+    const templatePath = join(tmpDir, "pages/index.html");
+
+    const html = await processor.processHtml(
+      `<photo src="/hero.png" width="40" format="jpeg" quality="75" placeholder="blur" alt="Blur" />`,
+      templatePath
+    );
+    expect(html).toContain('width="40"');
+    expect(html).toContain('height="40"');
+    expect(html).toContain(".jpeg");
+    expect(html).toContain("data:image/png;base64,");
+    expect(html).toContain("data-placeholder=");
+
+    const img = await processor.getImage({
+      src: "/hero.png",
+      widths: [40, 80],
+      format: "webp",
+      placeholder: "blur",
+      templatePath,
+    });
+    expect(img.variants.length).toBe(2);
+    expect(img.width).toBe(80);
+    expect(img.srcset).toContain("40w");
+    expect(img.srcset).toContain("80w");
+    expect(img.placeholder).toStartWith("data:image/png;base64,");
+  });
 });

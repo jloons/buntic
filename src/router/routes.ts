@@ -9,6 +9,7 @@ import type {
   ResolvedConfig,
   StaticPathResult,
 } from "../types.ts";
+import { getImage } from "../assets/get-image.ts";
 import { parseMarkdown } from "../content/markdown.ts";
 import { getMimeType } from "../server/dev-helpers.ts";
 import { logError, logWarn } from "../utils/logger.ts";
@@ -91,6 +92,7 @@ export async function executeStaticLoader(
     env: (globalData.env as Record<string, string>) || {},
     site: globalData.site,
     config: globalData.config,
+    getImage,
   });
 
   if (result && typeof result === "object" && !Array.isArray(result)) {
@@ -502,6 +504,7 @@ async function resolveDynamicRoutes(options: {
       env: (globalData.env as Record<string, string>) || {},
       site: globalData.site,
       config: globalData.config,
+      getImage,
       paginate: createPaginator(baseRouteUrl, {
         trailingSlash: config.build?.trailingSlash,
         base: config.base,
@@ -622,6 +625,7 @@ async function resolveEndpointRoutes(options: {
       env: (globalData.env as Record<string, string>) || {},
       site: globalData.site,
       config: globalData.config,
+      getImage,
       params: {},
       props: {},
     });
@@ -678,6 +682,7 @@ async function resolveEndpointRoutes(options: {
       env: (globalData.env as Record<string, string>) || {},
       site: globalData.site,
       config: globalData.config,
+      getImage,
       params: cleanParams,
       props: item.props || {},
     });
