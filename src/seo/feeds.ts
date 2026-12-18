@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { existsSync } from "node:fs";
 import type { PageRouteInfo, ResolvedConfig } from "../types.ts";
 import { escapeXml } from "../utils/html.ts";
+import { logWarn } from "../utils/logger.ts";
 
 export interface ResolvedFeedEntry {
   title: string;
@@ -9,6 +10,9 @@ export interface ResolvedFeedEntry {
   date: Date;
   author?: string;
   url: string;
+  categories?: string[];
+  content?: string;
+  image?: string;
 }
 
 export function extractFeedEntries(
@@ -32,12 +36,20 @@ export function extractFeedEntries(
         dateObj = new Date();
       }
 
+      let resolvedImage = feed.image;
+      if (resolvedImage && resolvedImage.startsWith("/") && siteUrl) {
+        resolvedImage = `${siteUrl}${resolvedImage}`;
+      }
+
       entries.push({
         title: feed.title,
         description: feed.description || "",
         date: isNaN(dateObj.getTime()) ? new Date() : dateObj,
         author: feed.author,
         url: feed.url || fullUrl,
+        categories: feed.categories,
+        content: feed.content,
+        image: resolvedImage,
       });
     }
   }
@@ -56,6 +68,9 @@ export function generateRss2Xml(
   if (config.feeds?.rss === false) {
     return null;
   }
+  if (config.feeds && config.feeds.rss === undefined && config.feeds.atom !== undefined) {
+    return null;
+  }
 
   // If user already has an RSS file in public/, respect it
   const rssFilename =
@@ -71,11 +86,28 @@ export function generateRss2Xml(
   }
 
   const siteUrl = config.site?.url ? config.site.url.replace(/\/+$/, "") : "";
+  if (!siteUrl) {
+    logWarn(
+      `config.site.url is not defined; RSS feed "${rssFilename}" will contain relative links.`,
+      "Buntic SEO Warning"
+    );
+  }
   const title = config.feeds?.title || config.site?.title || "Feed RSS";
   const description = config.feeds?.description || config.site?.description || "";
   const now = new Date().toUTCString();
+  const hasContent = entries.some((e) => Boolean(e.content));
 
   const itemsXml = entries.map((entry) => {
+    const categoriesXml = (entry.categories || [])
+      .map((cat) => `\n      <category>${escapeXml(cat)}</category>`)
+      .join("");
+    const contentXml = entry.content
+      ? `\n      <content:encoded><![CDATA[${entry.content.replace(/\]\]>/g, "]]]]><![CDATA[>")}]]></content:encoded>`
+      : "";
+    const enclosureXml = entry.image
+      ? `\n      <enclosure url="${escapeXml(entry.image)}" length="0" type="${entry.image.endsWith(".png") ? "image/png" : entry.image.endsWith(".webp") ? "image/webp" : "image/jpeg"}" />`
+      : "";
+
     return `    <item>
       <title>${escapeXml(entry.title)}</title>
       <link>${escapeXml(entry.url)}</link>
@@ -83,12 +115,14 @@ export function generateRss2Xml(
       <pubDate>${entry.date.toUTCString()}</pubDate>
       <description>${escapeXml(entry.description)}</description>${
         entry.author ? `\n      <author>${escapeXml(entry.author)}</author>` : ""
-      }
+      }${categoriesXml}${contentXml}${enclosureXml}
     </item>`;
   });
 
+  const contentNs = hasContent ? ` xmlns:content="http://purl.org/rss/1.0/modules/content/"` : "";
+
   return `<?xml version="1.0" encoding="UTF-8"?>
-<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom"${contentNs}>
   <channel>
     <title>${escapeXml(title)}</title>
     <link>${escapeXml(siteUrl || "/")}</link>
@@ -108,6 +142,9 @@ export function generateAtomXml(
   if (config.feeds?.atom === false) {
     return null;
   }
+  if (config.feeds && config.feeds.atom === undefined && config.feeds.rss !== undefined) {
+    return null;
+  }
 
   // If user already has an Atom feed file in public/, respect it
   const atomFilename =
@@ -123,10 +160,26 @@ export function generateAtomXml(
   }
 
   const siteUrl = config.site?.url ? config.site.url.replace(/\/+$/, "") : "";
+  if (!siteUrl) {
+    logWarn(
+      `config.site.url is not defined; Atom feed "${atomFilename}" will contain relative links.`,
+      "Buntic SEO Warning"
+    );
+  }
   const title = config.feeds?.title || config.site?.title || "Feed Atom";
   const updated = (entries[0]?.date || new Date()).toISOString();
 
   const entriesXml = entries.map((entry) => {
+    const categoriesXml = (entry.categories || [])
+      .map((cat) => `\n    <category term="${escapeXml(cat)}"/>`)
+      .join("");
+    const contentXml = entry.content
+      ? `\n    <content type="html">${escapeXml(entry.content)}</content>`
+      : "";
+    const enclosureXml = entry.image
+      ? `\n    <link rel="enclosure" href="${escapeXml(entry.image)}"/>`
+      : "";
+
     return `  <entry>
     <id>${escapeXml(entry.url)}</id>
     <title>${escapeXml(entry.title)}</title>
@@ -134,7 +187,7 @@ export function generateAtomXml(
     <updated>${entry.date.toISOString()}</updated>
     <summary>${escapeXml(entry.description)}</summary>${
       entry.author ? `\n    <author><name>${escapeXml(entry.author)}</name></author>` : ""
-    }
+    }${categoriesXml}${contentXml}${enclosureXml}
   </entry>`;
   });
 

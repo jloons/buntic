@@ -168,4 +168,41 @@ describe("SeoMetadataEngine (<seo> Tag, Social Cards & Canonical)", () => {
     expect(result).toContain('<meta property="og:image" content="https://blog.com/assets/seo/');
     expect(result).toContain('<link rel="canonical" href="https://blog.com/blog/mi-post">');
   });
+
+  test("supports extended OG/article/robots tags and passthrough optimize: false social images", async () => {
+    const config = await resolveConfig(tmpDir, {
+      site: {
+        url: "https://blog.com",
+        siteName: "Mi Blog",
+        locale: "es_ES",
+        twitterHandle: "@miblog",
+      },
+    });
+
+    const engine = new SeoMetadataEngine(config);
+    const result = await engine.processSeo(`<html><head></head><body><h1>Art</h1></body></html>`, {
+      templatePath: join(tmpDir, "pages/blog/art.html"),
+      urlPath: "/blog/art",
+      routeSeo: {
+        title: "Artículo",
+        type: "article",
+        noindex: true,
+        publishedTime: "2026-06-01T00:00:00Z",
+        author: "Ana",
+        tags: ["honey", "bees"],
+        image: { src: "/local-og.png", alt: "Portada", optimize: false },
+      },
+    });
+
+    expect(result).toContain('<meta property="og:site_name" content="Mi Blog">');
+    expect(result).toContain('<meta property="og:locale" content="es_ES">');
+    expect(result).toContain('<meta name="robots" content="noindex, follow">');
+    expect(result).toContain('<meta property="article:published_time" content="2026-06-01T00:00:00Z">');
+    expect(result).toContain('<meta property="article:author" content="Ana">');
+    expect(result).toContain('<meta property="article:tag" content="honey">');
+    expect(result).toContain('<meta property="og:image" content="https://blog.com/local-og.png">');
+    expect(result).toContain('<meta property="og:image:alt" content="Portada">');
+    expect(result).toContain('<meta name="twitter:image:alt" content="Portada">');
+    expect(result).toContain('<meta name="twitter:site" content="@miblog">');
+  });
 });

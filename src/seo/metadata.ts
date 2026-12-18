@@ -1,4 +1,5 @@
 import { existsSync, statSync } from "node:fs";
+import { join } from "node:path";
 import type { ResolvedConfig, PageSeo, SeoImageConfig } from "../types.ts";
 import { ImageProcessor, type ProcessedVariant } from "../assets/image-processor.ts";
 import { StorageManager } from "../storage/loader.ts";
@@ -18,11 +19,20 @@ export interface HeadSeoData {
   title?: string;
   description?: string;
   image?: string;
+  imageAlt?: string;
   imageWidth?: number;
   imageHeight?: number;
   url?: string;
   type?: string;
   twitterCard?: string;
+  twitterSite?: string;
+  siteName?: string;
+  locale?: string;
+  robots?: string;
+  publishedTime?: string;
+  modifiedTime?: string;
+  author?: string;
+  tags?: string[];
 }
 
 export class SeoMetadataEngine {
@@ -72,10 +82,20 @@ export class SeoMetadataEngine {
     const cleanHtml = serializeHtmlAst(cleanedAst);
 
     let imageConfig: string | SeoImageConfig | undefined = attrs.image;
+    const optimizeImage = attrs["optimize-image"] === "false" ? false : undefined;
+    const imageAlt = attrs["image-alt"] || attrs.imageAlt;
     if (attrs["image-key"] || attrs.key) {
       imageConfig = {
         key: attrs["image-key"] || attrs.key,
         storage: attrs["image-storage"] || attrs.storage,
+        alt: imageAlt,
+        optimize: optimizeImage,
+      };
+    } else if (typeof imageConfig === "string" && (imageAlt || optimizeImage === false)) {
+      imageConfig = {
+        src: imageConfig,
+        alt: imageAlt,
+        optimize: optimizeImage,
       };
     }
 
@@ -90,6 +110,14 @@ export class SeoMetadataEngine {
       url: attrs.url,
       type: attrs.type,
       twitterCard,
+      siteName: attrs["site-name"] || attrs.siteName,
+      locale: attrs.locale,
+      noindex: attrs.noindex === "true" || attrs.noindex === "",
+      nofollow: attrs.nofollow === "true" || attrs.nofollow === "",
+      robots: attrs.robots,
+      publishedTime: attrs["published-time"] || attrs.publishedTime,
+      modifiedTime: attrs["modified-time"] || attrs.modifiedTime,
+      author: attrs.author,
     };
 
     return { seo, cleanHtml };
@@ -118,6 +146,28 @@ export class SeoMetadataEngine {
     const rawImage = routeSeo?.image || tagSeo?.image || baseImage;
     const pageType = routeSeo?.type || tagSeo?.type || "website";
     const twitterCard = routeSeo?.twitterCard || tagSeo?.twitterCard || "summary_large_image";
+    const siteName = routeSeo?.siteName || tagSeo?.siteName || this.config.site?.siteName;
+    const locale = routeSeo?.locale || tagSeo?.locale || this.config.site?.locale;
+    const twitterSite = this.config.site?.twitterHandle;
+
+    let robotsMeta = routeSeo?.robots || tagSeo?.robots;
+    if (!robotsMeta) {
+      const noindex = routeSeo?.noindex || tagSeo?.noindex;
+      const nofollow = routeSeo?.nofollow || tagSeo?.nofollow;
+      if (noindex || nofollow) {
+        robotsMeta = [noindex ? "noindex" : "index", nofollow ? "nofollow" : "follow"].join(", ");
+      }
+    }
+
+    const toIso = (val?: string | Date): string | undefined => {
+      if (!val) return undefined;
+      if (val instanceof Date) return isNaN(val.getTime()) ? undefined : val.toISOString();
+      return val;
+    };
+    const publishedTime = toIso(routeSeo?.publishedTime ?? tagSeo?.publishedTime);
+    const modifiedTime = toIso(routeSeo?.modifiedTime ?? tagSeo?.modifiedTime);
+    const author = routeSeo?.author || tagSeo?.author;
+    const tags = routeSeo?.tags || tagSeo?.tags;
 
     const siteBaseUrl = this.config.site?.url ? this.config.site.url.replace(/\/+$/, "") : "";
     const canonicalUrl = siteBaseUrl
@@ -128,6 +178,8 @@ export class SeoMetadataEngine {
     let finalImageUrl: string | undefined;
     let imgWidth: number | undefined;
     let imgHeight: number | undefined;
+    const imageAlt =
+      typeof rawImage === "object" && rawImage !== null ? rawImage.alt : undefined;
 
     if (rawImage) {
       try {
@@ -153,11 +205,20 @@ export class SeoMetadataEngine {
       title: mergedTitle,
       description: mergedDescription,
       image: finalImageUrl,
+      imageAlt,
       imageWidth: imgWidth,
       imageHeight: imgHeight,
       url: canonicalUrl,
       type: pageType,
       twitterCard,
+      twitterSite,
+      siteName,
+      locale,
+      robots: robotsMeta,
+      publishedTime,
+      modifiedTime,
+      author,
+      tags,
     });
 
     // 5. Inject into <head>
@@ -189,6 +250,7 @@ export class SeoMetadataEngine {
     let key: string | undefined;
     let storage: string | undefined;
     let src: string | undefined;
+    let optimize = true;
 
     if (typeof imageConfig === "string") {
       if (imageConfig.startsWith("http://") || imageConfig.startsWith("https://")) {
@@ -199,6 +261,9 @@ export class SeoMetadataEngine {
       key = imageConfig.key;
       storage = imageConfig.storage;
       src = imageConfig.src;
+      if (imageConfig.optimize === false) {
+        optimize = false;
+      }
     }
 
     if (key) {
@@ -218,6 +283,35 @@ export class SeoMetadataEngine {
     if (src) {
       if (src.startsWith("http://") || src.startsWith("https://")) {
         return { url: src, width: 1200, height: 630 };
+      }
+
+      // Passthrough pre-built images when optimize: false
+      if (!optimize) {
+        const publicCandidate = src.startsWith("/")
+          ? join(this.config.publicDir, src.slice(1))
+          : null;
+        const passthroughPath =
+          publicCandidate && existsSync(publicCandidate)
+            ? publicCandidate
+            : resolveLocalAssetPath(this.config, src, templatePath);
+        let width = 1200;
+        let height = 630;
+        if (existsSync(passthroughPath)) {
+          try {
+            const bytes = await Bun.file(passthroughPath).bytes();
+            const meta = await this.imageProcessor.getMetadata(bytes);
+            width = meta.width;
+            height = meta.height;
+          } catch {
+            // Keep default 1200x630 fallback if metadata cannot be read
+          }
+        }
+        const finalUrl = src.startsWith("/")
+          ? siteBaseUrl
+            ? `${siteBaseUrl}${src}`
+            : src
+          : src;
+        return { url: finalUrl, width, height };
       }
 
       const localPath = resolveLocalAssetPath(this.config, src, templatePath);
@@ -265,6 +359,40 @@ export class SeoMetadataEngine {
       lines.push(`    <meta property="og:type" content="${escapeHtml(data.type)}">`);
     }
 
+    if (data.siteName) {
+      lines.push(`    <meta property="og:site_name" content="${escapeHtml(data.siteName)}">`);
+    }
+
+    if (data.locale) {
+      lines.push(`    <meta property="og:locale" content="${escapeHtml(data.locale)}">`);
+    }
+
+    if (data.robots) {
+      lines.push(`    <meta name="robots" content="${escapeHtml(data.robots)}">`);
+    }
+
+    if (data.publishedTime) {
+      lines.push(
+        `    <meta property="article:published_time" content="${escapeHtml(data.publishedTime)}">`
+      );
+    }
+
+    if (data.modifiedTime) {
+      lines.push(
+        `    <meta property="article:modified_time" content="${escapeHtml(data.modifiedTime)}">`
+      );
+    }
+
+    if (data.author) {
+      lines.push(`    <meta property="article:author" content="${escapeHtml(data.author)}">`);
+    }
+
+    if (data.tags && data.tags.length > 0) {
+      for (const tag of data.tags) {
+        lines.push(`    <meta property="article:tag" content="${escapeHtml(tag)}">`);
+      }
+    }
+
     if (data.image) {
       lines.push(`    <meta property="og:image" content="${escapeHtml(data.image)}">`);
       if (data.imageWidth) {
@@ -273,11 +401,21 @@ export class SeoMetadataEngine {
       if (data.imageHeight) {
         lines.push(`    <meta property="og:image:height" content="${data.imageHeight}">`);
       }
+      if (data.imageAlt) {
+        lines.push(`    <meta property="og:image:alt" content="${escapeHtml(data.imageAlt)}">`);
+      }
       lines.push(`    <meta name="twitter:image" content="${escapeHtml(data.image)}">`);
+      if (data.imageAlt) {
+        lines.push(`    <meta name="twitter:image:alt" content="${escapeHtml(data.imageAlt)}">`);
+      }
     }
 
     if (data.twitterCard) {
       lines.push(`    <meta name="twitter:card" content="${escapeHtml(data.twitterCard)}">`);
+    }
+
+    if (data.twitterSite) {
+      lines.push(`    <meta name="twitter:site" content="${escapeHtml(data.twitterSite)}">`);
     }
 
     return lines.join("\n");

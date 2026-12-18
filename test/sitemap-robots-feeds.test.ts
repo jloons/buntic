@@ -132,4 +132,59 @@ describe("Sitemap, Robots.txt & Feeds (RSS 2.0 / Atom)", () => {
     expect(atom).toContain("<title>Segundo Post (Más Reciente)</title>");
     expect(atom).toContain("<updated>2026-05-12T10:00:00.000Z</updated>");
   });
+
+  test("excludes 404 and noindex routes from sitemap and respects per-route options", async () => {
+    const config = await resolveConfig(tmpDir, {
+      site: { url: "https://misitio.com" },
+    });
+    const routesWith404: PageRouteInfo[] = [
+      ...mockRoutes,
+      {
+        patternRelativePath: "404.html",
+        templateFilePath: "/pages/404.html",
+        urlPath: "/404",
+        outputFilePath: "/dist/404.html",
+        params: {},
+        props: {},
+        isDynamic: false,
+      },
+      {
+        patternRelativePath: "secret.html",
+        templateFilePath: "/pages/secret.html",
+        urlPath: "/secret",
+        outputFilePath: "/dist/secret/index.html",
+        params: {},
+        props: {},
+        isDynamic: false,
+        seo: { noindex: true },
+      },
+    ];
+    const xml = generateSitemapXml(routesWith404, config)!;
+    expect(xml).not.toContain("/404");
+    expect(xml).not.toContain("/secret");
+  });
+
+  test("does not emit atom.xml when only feeds.rss is configured and supports categories/content", async () => {
+    const config = await resolveConfig(tmpDir, {
+      site: { url: "https://misitio.com", title: "Mi Blog" },
+      feeds: { rss: true },
+    });
+    expect(generateAtomXml(mockRoutes, config)).toBeNull();
+
+    const richRoutes: PageRouteInfo[] = [
+      {
+        ...mockRoutes[1],
+        feed: {
+          ...mockRoutes[1].feed!,
+          categories: ["Apiary", "News"],
+          content: "<p>Full body</p>",
+          image: "/og/post.jpg",
+        },
+      },
+    ];
+    const rss = generateRss2Xml(richRoutes, config)!;
+    expect(rss).toContain("<category>Apiary</category>");
+    expect(rss).toContain("<content:encoded><![CDATA[<p>Full body</p>]]></content:encoded>");
+    expect(rss).toContain('<enclosure url="https://misitio.com/og/post.jpg"');
+  });
 });

@@ -13,6 +13,15 @@ export interface SeoImageConfig {
   key?: string;
   storage?: string;
   alt?: string;
+  /** Set to false to reference pre-built images as-is without re-encoding to 1200x630 WebP */
+  optimize?: boolean;
+}
+
+export interface RouteSitemapConfig {
+  exclude?: boolean;
+  priority?: number | string;
+  changefreq?: "always" | "hourly" | "daily" | "weekly" | "monthly" | "yearly" | "never";
+  lastmod?: string | Date;
 }
 
 export interface PageSeo {
@@ -22,6 +31,16 @@ export interface PageSeo {
   url?: string;
   type?: string;
   twitterCard?: "summary" | "summary_large_image";
+  siteName?: string;
+  locale?: string;
+  noindex?: boolean;
+  nofollow?: boolean;
+  robots?: string;
+  publishedTime?: string | Date;
+  modifiedTime?: string | Date;
+  author?: string;
+  tags?: string[];
+  sitemap?: boolean | RouteSitemapConfig;
 }
 
 export interface FeedItem {
@@ -30,12 +49,18 @@ export interface FeedItem {
   date?: string | Date;
   author?: string;
   url?: string;
+  categories?: string[];
+  content?: string;
+  image?: string;
 }
 
 export interface SiteConfig {
   url: string;
   title?: string;
   description?: string;
+  siteName?: string;
+  locale?: string;
+  twitterHandle?: string;
   defaultOgImage?: string | SeoImageConfig;
   defaultStorage?: string;
 }
