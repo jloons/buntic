@@ -549,6 +549,59 @@ describe("Advanced Control-Flow Directives & Safe Expressions", () => {
       expect(rendered).toContain("const obj = {{ not: valid: expr }};");
       expect(rendered).toContain('const x = "hello";');
     });
+
+    test("escapes HTML in {{ }} by default, allows raw HTML via {{{ }}} and | raw, and supports arithmetic & filters", async () => {
+      const root = makeProject();
+      writeFileSync(
+        join(root, "src/layouts/main.html"),
+        `<div data-active="{{ activeNav }}" data-hero="{{ showHero ? 'yes' : 'no' }}"><slot></slot></div>`,
+        "utf8"
+      );
+      writeFileSync(
+        join(root, "src/components/toggle.html"),
+        `<div class="toggle" if="show"><span>{{ label | upper }}</span><span>{{ count + 1 }}</span></div>`,
+        "utf8"
+      );
+      const config = await resolveConfig(root);
+      const engine = new TemplateEngine(config);
+
+      const page = `
+        <layout src="../layouts/main.html" activeNav="blog" showHero="{{ false }}">
+          <p class="escaped">{{ xss }}</p>
+          <div class="raw1">{{{ htmlSnippet }}}</div>
+          <div class="raw2">{{ htmlSnippet | raw }}</div>
+          <p class="math">{{ (2 + 3) * 4 - 1 }} {{ 10 % 3 }}</p>
+          <p class="filters">{{ title | trim | slug }} | {{ missing | default("N/A") }} | {{ price | currency("USD", "en-US") }} | {{ path | startsWith("/blog") }}</p>
+          <each in="items" as="it">
+            <span>{{ index }}:{{ index1 }}:{{ it }}:{{ first }}:{{ last }}</span>
+          </each>
+          <component src="../components/toggle.html" show="{{ false }}" label="off" count="{{ 5 }}" />
+          <component src="../components/toggle.html" show="{{ true }}" label="on" count="{{ 5 }}" />
+        </layout>
+      `;
+
+      const rendered = await engine.renderPage(page, join(root, "src/pages/index.html"), {
+        xss: `<script>alert("xss")</script>`,
+        htmlSnippet: `<strong>Raw HTML</strong>`,
+        title: "  Café Miel  ",
+        price: 18.5,
+        path: "/blog/post-1",
+        items: ["a", "b"],
+      });
+
+      expect(rendered).toContain(`data-active="blog" data-hero="no"`);
+      expect(rendered).toContain(
+        `<p class="escaped">&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;</p>`
+      );
+      expect(rendered).toContain(`<div class="raw1"><strong>Raw HTML</strong></div>`);
+      expect(rendered).toContain(`<div class="raw2"><strong>Raw HTML</strong></div>`);
+      expect(rendered).toContain(`<p class="math">19 1</p>`);
+      expect(rendered).toContain(`<p class="filters">cafe-miel | N/A | $18.50 | true</p>`);
+      expect(rendered).toContain(`<span>0:1:a:true:false</span>`);
+      expect(rendered).toContain(`<span>1:2:b:false:true</span>`);
+      expect(rendered).not.toContain(`<span>OFF</span>`);
+      expect(rendered).toContain(`<span>ON</span><span>6</span>`);
+    });
   });
 
   describe("<class> directive", () => {

@@ -8,6 +8,7 @@ import { loadGlobalData, type TemplateContext } from "./data-loader.ts";
 import {
   assertNoStrayClassMarkers,
   createClassMarkerNode,
+  evaluateAttributeValue,
   evaluateClassDecisionNodes,
   evaluateConditionalAttr,
   evaluateDecisionElement,
@@ -367,6 +368,7 @@ export class TemplateEngine {
         node.rawContent = interpolateTemplate(node.rawContent, state.context, {
           diag,
           ignoreSyntaxErrors: true,
+          escapeHtml: false,
         });
       }
 
@@ -447,9 +449,16 @@ export class TemplateEngine {
     state: EvaluationState
   ): Promise<TemplateNode[]> {
     const diag = this.getDiag(state);
+    const layoutProps: Record<string, unknown> = {};
     for (const attr of node.attrs) {
+      const lower = attr.name.toLowerCase();
       if (attr.hasValue) {
+        if (lower !== "src" && lower !== "if") {
+          layoutProps[attr.name] = evaluateAttributeValue(attr.value, state.context, { diag });
+        }
         attr.value = interpolateTemplate(attr.value, state.context, { diag });
+      } else if (lower !== "src" && lower !== "if") {
+        layoutProps[attr.name] = true;
       }
     }
 
@@ -511,8 +520,17 @@ export class TemplateEngine {
 
     const defaultNodes = trimBranchNodes(defaultRawNodes);
 
+    const layoutContext: TemplateContext = {
+      ...state.context,
+      ...layoutProps,
+      props: {
+        ...((state.context.props as Record<string, unknown>) ?? {}),
+        ...layoutProps,
+      },
+    };
+
     return this.evaluateNodes(layoutAst, {
-      context: state.context,
+      context: layoutContext,
       currentFile: layoutFilePath,
       sourceHtml: layoutTemplate,
       originalSource: layoutTemplate,
@@ -697,6 +715,12 @@ export class TemplateEngine {
         itemContext.this = entry;
       }
 
+      if (itemContext.index === undefined) itemContext.index = idx;
+      if (itemContext.index1 === undefined) itemContext.index1 = idx + 1;
+      if (itemContext.first === undefined) itemContext.first = idx === 0;
+      if (itemContext.last === undefined) itemContext.last = idx === items.length - 1;
+      if (itemContext.count === undefined) itemContext.count = items.length;
+
       const renderedItemNodes = await this.evaluateNodes(cloneNodes(bodyNodes), {
         ...state,
         context: itemContext,
@@ -723,11 +747,16 @@ export class TemplateEngine {
       return [node];
     }
 
-    // Interpolate caller attributes on <component ...> in the caller's context
+    // Interpolate caller attributes on <component ...> in the caller's context:
+    // preserve typed values for component context props, and escape HTML for DOM forwarding
     const diag = this.getDiag(state);
+    const typedProps: Record<string, unknown> = {};
     for (const attr of node.attrs) {
       if (attr.hasValue) {
+        typedProps[attr.name] = evaluateAttributeValue(attr.value, state.context, { diag });
         attr.value = interpolateTemplate(attr.value, state.context, { diag });
+      } else {
+        typedProps[attr.name] = true;
       }
     }
 
@@ -806,7 +835,7 @@ export class TemplateEngine {
     const { classTokens: componentClassTokens, remainingNodes: nonClassChildren } =
       extractClassMarkers(rawEvaluatedChildren);
 
-    const compContext: TemplateContext = { ...state.context, ...props };
+    const compContext: TemplateContext = { ...state.context, ...typedProps };
 
     // Discover named slots declared in the component template
     const compSlotNames = new Set<string>();

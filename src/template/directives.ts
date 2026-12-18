@@ -6,10 +6,12 @@
  * - Variable interpolation {{ var ?? "fallback" }} and referenced variable extraction
  */
 
+import { escapeHtml } from "../utils/html.ts";
 import { logWarn } from "../utils/logger.ts";
 import { BunticTemplateError, findSnippetLocation, formatTemplatePath } from "./errors.ts";
 import {
   evaluateExpression,
+  evaluateExpressionWithMeta,
   ExpressionSyntaxError,
   extractExpressionIdentifiers,
   getNestedValue,
@@ -668,6 +670,7 @@ export function resolveConditionals(
 export interface InterpolateOptions {
   diag?: DirectiveDiagnosticContext;
   ignoreSyntaxErrors?: boolean;
+  escapeHtml?: boolean;
 }
 
 interface MustacheSpan {
@@ -675,6 +678,7 @@ interface MustacheSpan {
   end: number;
   raw: string;
   expr: string;
+  isRaw: boolean;
 }
 
 const BARE_PATH_REGEX = /^[a-zA-Z0-9_.-]+$/;
@@ -689,7 +693,8 @@ function findMustacheSpans(input: string): MustacheSpan[] {
     const openIdx = input.indexOf("{{", i);
     if (openIdx === -1) break;
 
-    let j = openIdx + 2;
+    const isRaw = input[openIdx + 2] === "{";
+    let j = openIdx + (isRaw ? 3 : 2);
     let quote: string | null = null;
     let closeIdx = -1;
 
@@ -711,7 +716,12 @@ function findMustacheSpans(input: string): MustacheSpan[] {
         j++;
         continue;
       }
-      if (ch === "}" && input[j + 1] === "}") {
+      if (isRaw) {
+        if (ch === "}" && input[j + 1] === "}" && input[j + 2] === "}") {
+          closeIdx = j;
+          break;
+        }
+      } else if (ch === "}" && input[j + 1] === "}") {
         closeIdx = j;
         break;
       }
@@ -719,16 +729,17 @@ function findMustacheSpans(input: string): MustacheSpan[] {
     }
 
     if (closeIdx === -1) {
-      i = openIdx + 2;
+      i = openIdx + (isRaw ? 3 : 2);
       continue;
     }
 
-    const end = closeIdx + 2;
+    const end = closeIdx + (isRaw ? 3 : 2);
     spans.push({
       start: openIdx,
       end,
       raw: input.slice(openIdx, end),
-      expr: input.slice(openIdx + 2, closeIdx),
+      expr: input.slice(openIdx + (isRaw ? 3 : 2), closeIdx),
+      isRaw,
     });
     i = end;
   }
@@ -775,6 +786,7 @@ export function interpolateTemplate(
     }
 
     let val: unknown;
+    let filterRaw = false;
     let isSimpleLookup = false;
 
     // Preserve direct lookup compatibility for bare hyphenated keys (e.g. {{ card-title }})
@@ -796,7 +808,9 @@ export function interpolateTemplate(
         trimmed !== "null" &&
         trimmed !== "undefined";
       try {
-        val = evaluateExpression(trimmed, context);
+        const res = evaluateExpressionWithMeta(trimmed, context);
+        val = res.value;
+        filterRaw = res.isRaw;
       } catch (err: unknown) {
         if (options?.ignoreSyntaxErrors) {
           chunks.push(span.raw);
@@ -808,7 +822,7 @@ export function interpolateTemplate(
           cause: err,
           hint:
             hint ||
-            `Check expression syntax inside "{{ ... }}" (supported: paths, $['key'], obj["key"], !, comparisons, &&, ||, ??, ? :).`,
+            `Check expression syntax inside "{{ ... }}" (supported: paths, $['key'], obj["key"], !, arithmetic, comparisons, &&, ||, ??, ? :, | filters).`,
           snippet: span.raw,
           fallbackHtml: html,
           fallbackOffset: span.start,
@@ -832,11 +846,63 @@ export function interpolateTemplate(
       );
     }
 
-    chunks.push(String(val));
+    const strVal = String(val);
+    const shouldEscape = options?.escapeHtml !== false && !span.isRaw && !filterRaw;
+    chunks.push(shouldEscape ? escapeHtml(strVal) : strVal);
   }
 
   chunks.push(html.slice(cursor));
   return chunks.join("");
+}
+
+/**
+ * Evaluates a component/layout attribute value, preserving non-string JS types
+ * when the attribute is a single `{{ expr }}` span (e.g. `show="{{ false }}"`).
+ */
+export function evaluateAttributeValue(
+  rawValue: string,
+  context: Record<string, unknown>,
+  options?: InterpolateOptions
+): unknown {
+  if (!rawValue.includes("{{")) {
+    return rawValue;
+  }
+  const trimmedRaw = rawValue.trim();
+  const spans = findMustacheSpans(trimmedRaw);
+  if (
+    spans.length === 1 &&
+    spans[0].start === 0 &&
+    spans[0].end === trimmedRaw.length &&
+    !spans[0].isRaw
+  ) {
+    const expr = spans[0].expr.trim();
+    if (!expr) return rawValue;
+    if (
+      BARE_PATH_REGEX.test(expr) &&
+      expr.includes("-") &&
+      !expr.startsWith("-") &&
+      !expr.startsWith(".") &&
+      !expr.endsWith(".") &&
+      !expr.includes("..")
+    ) {
+      return getNestedValue(context, expr);
+    }
+    try {
+      return evaluateExpression(expr, context);
+    } catch (err: unknown) {
+      const hint = err instanceof ExpressionSyntaxError ? err.hint : undefined;
+      throw buildError({
+        message: `[Buntic] Invalid attribute expression "${expr}".`,
+        cause: err,
+        hint,
+        snippet: spans[0].raw,
+        fallbackHtml: rawValue,
+        fallbackOffset: 0,
+        diag: options?.diag,
+      });
+    }
+  }
+  return interpolateTemplate(rawValue, context, { ...options, escapeHtml: false });
 }
 
 /**

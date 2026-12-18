@@ -150,7 +150,7 @@ describe("Security & Regression Fixes", () => {
 
     writeFileSync(
       join(config.componentsDir, "price.html"),
-      `<span class="price">{{ amount }}</span>`,
+      `<div><span class="price">{{ amount }}</span><span class="raw">{{{ amount }}}</span></div>`,
       "utf8"
     );
 
@@ -159,7 +159,8 @@ describe("Security & Regression Fixes", () => {
       `<component src="price.html" amount="$& $$ $1 99.00" />`,
       join(config.pagesDir, "index.html")
     );
-    expect(rendered).toContain(`<span class="price">$& $$ $1 99.00</span>`);
+    expect(rendered).toContain(`<span class="price">$&amp; $$ $1 99.00</span>`);
+    expect(rendered).toContain(`<span class="raw">$& $$ $1 99.00</span>`);
 
     const photoProcessor = new PhotoProcessor(config);
     const photoHtml = await photoProcessor.processHtml(

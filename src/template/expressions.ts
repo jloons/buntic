@@ -86,6 +86,8 @@ type TokenType =
   | "undefined"
   | "ident"
   | "op"
+  | "pipe"
+  | "comma"
   | "dot"
   | "lbracket"
   | "rbracket"
@@ -156,6 +158,11 @@ function tokenize(input: string): Token[] {
       i++;
       continue;
     }
+    if (ch === ",") {
+      tokens.push({ type: "comma", value: ",", pos: i });
+      i++;
+      continue;
+    }
 
     // 3-char operators
     const three = input.slice(i, i + 3);
@@ -195,16 +202,30 @@ function tokenize(input: string): Token[] {
       );
     }
 
-    // Single '&' or '|' helpful error
-    if (ch === "&" || ch === "|") {
+    // Single '&' or '|' (single '|' is pipe filter operator; '&' is invalid)
+    if (ch === "|") {
+      tokens.push({ type: "pipe", value: "|", pos: i });
+      i++;
+      continue;
+    }
+    if (ch === "&") {
       throw new ExpressionSyntaxError(
         `Unexpected operator "${ch}" at position ${i + 1} in expression "${input}".`,
-        `Use "${ch}${ch}" for logical ${ch === "&" ? "AND" : "OR"}.`
+        `Use "&&" for logical AND.`
       );
     }
 
     // 1-char operators
-    if (ch === "<" || ch === ">" || ch === "!" || ch === "-") {
+    if (
+      ch === "<" ||
+      ch === ">" ||
+      ch === "!" ||
+      ch === "-" ||
+      ch === "+" ||
+      ch === "*" ||
+      ch === "/" ||
+      ch === "%"
+    ) {
       tokens.push({ type: "op", value: ch, pos: i });
       i++;
       continue;
@@ -300,9 +321,10 @@ type ExprNode =
   | { kind: "member"; object: ExprNode; property: string; computed: false }
   | { kind: "member"; object: ExprNode; propertyExpr: ExprNode; computed: true }
   | { kind: "paren"; expr: ExprNode }
-  | { kind: "unary"; op: "!" | "-"; operand: ExprNode }
+  | { kind: "unary"; op: "!" | "-" | "+"; operand: ExprNode }
   | { kind: "binary"; op: string; left: ExprNode; right: ExprNode }
-  | { kind: "ternary"; cond: ExprNode; whenTrue: ExprNode; whenFalse: ExprNode };
+  | { kind: "ternary"; cond: ExprNode; whenTrue: ExprNode; whenFalse: ExprNode }
+  | { kind: "pipe"; input: ExprNode; filter: string; args: ExprNode[] };
 
 class ExpressionParser {
   private tokens: Token[];
@@ -323,7 +345,7 @@ class ExpressionParser {
   }
 
   public parse(): ExprNode {
-    const node = this.parseTernary();
+    const node = this.parsePipe();
     const trailing = this.peek();
     if (trailing.type !== "eof") {
       throw new ExpressionSyntaxError(
@@ -331,6 +353,42 @@ class ExpressionParser {
       );
     }
     return node;
+  }
+
+  private parsePipe(): ExprNode {
+    let expr = this.parseTernary();
+    while (this.peek().type === "pipe") {
+      this.consume();
+      const filterTok = this.peek();
+      if (filterTok.type !== "ident" && filterTok.type !== "null" && filterTok.type !== "boolean") {
+        throw new ExpressionSyntaxError(
+          `Expected filter name after "|" at position ${filterTok.pos + 1} in expression "${this.rawInput}".`
+        );
+      }
+      const filter = this.consume().value;
+      const args: ExprNode[] = [];
+      if (this.peek().type === "lparen") {
+        this.consume();
+        if (this.peek().type !== "rparen") {
+          while (true) {
+            args.push(this.parseTernary());
+            if (this.peek().type === "comma") {
+              this.consume();
+              continue;
+            }
+            break;
+          }
+        }
+        if (this.peek().type !== "rparen") {
+          throw new ExpressionSyntaxError(
+            `Expected closing ")" after filter "${filter}" arguments in expression "${this.rawInput}".`
+          );
+        }
+        this.consume();
+      }
+      expr = { kind: "pipe", input: expr, filter, args };
+    }
+    return expr;
   }
 
   private parseTernary(): ExprNode {
@@ -424,13 +482,39 @@ class ExpressionParser {
   }
 
   private parseRelational(): ExprNode {
-    let left = this.parseUnary();
+    let left = this.parseAdditive();
     while (
       this.peek().type === "op" &&
       (this.peek().value === "<" ||
         this.peek().value === "<=" ||
         this.peek().value === ">" ||
         this.peek().value === ">=")
+    ) {
+      const op = this.consume().value;
+      const right = this.parseAdditive();
+      left = { kind: "binary", op, left, right };
+    }
+    return left;
+  }
+
+  private parseAdditive(): ExprNode {
+    let left = this.parseMultiplicative();
+    while (
+      this.peek().type === "op" &&
+      (this.peek().value === "+" || this.peek().value === "-")
+    ) {
+      const op = this.consume().value;
+      const right = this.parseMultiplicative();
+      left = { kind: "binary", op, left, right };
+    }
+    return left;
+  }
+
+  private parseMultiplicative(): ExprNode {
+    let left = this.parseUnary();
+    while (
+      this.peek().type === "op" &&
+      (this.peek().value === "*" || this.peek().value === "/" || this.peek().value === "%")
     ) {
       const op = this.consume().value;
       const right = this.parseUnary();
@@ -441,7 +525,7 @@ class ExpressionParser {
 
   private parseUnary(): ExprNode {
     const tok = this.peek();
-    if (tok.type === "op" && (tok.value === "!" || tok.value === "-")) {
+    if (tok.type === "op" && (tok.value === "!" || tok.value === "-" || tok.value === "+")) {
       this.consume();
       const operand = this.parseUnary();
       return { kind: "unary", op: tok.value, operand };
@@ -541,7 +625,68 @@ class ExpressionParser {
   }
 }
 
-function evalAst(node: ExprNode, context: Record<string, unknown>): unknown {
+function applyFilter(
+  filter: string,
+  value: unknown,
+  args: unknown[],
+  rawState: { isRaw: boolean }
+): unknown {
+  switch (filter) {
+    case "raw":
+      rawState.isRaw = true;
+      return value;
+    case "default":
+      return value === undefined || value === null || value === "" ? args[0] : value;
+    case "upper":
+      return String(value ?? "").toUpperCase();
+    case "lower":
+      return String(value ?? "").toLowerCase();
+    case "trim":
+      return String(value ?? "").trim();
+    case "slug":
+      return String(value ?? "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+    case "date": {
+      if (value === undefined || value === null || value === "") return "";
+      const d = value instanceof Date ? value : new Date(String(value));
+      if (Number.isNaN(d.getTime())) return String(value);
+      const locale = typeof args[0] === "string" && args[0] ? args[0] : "en-US";
+      const dateStyle =
+        args[1] === "full" || args[1] === "long" || args[1] === "medium" || args[1] === "short"
+          ? args[1]
+          : "medium";
+      return new Intl.DateTimeFormat(locale, { dateStyle }).format(d);
+    }
+    case "currency": {
+      const num = Number(value);
+      if (Number.isNaN(num)) return String(value ?? "");
+      const currency = typeof args[0] === "string" && args[0] ? args[0] : "USD";
+      const locale = typeof args[1] === "string" && args[1] ? args[1] : "en-US";
+      return new Intl.NumberFormat(locale, { style: "currency", currency }).format(num);
+    }
+    case "startsWith":
+      return String(value ?? "").startsWith(String(args[0] ?? ""));
+    case "includes":
+      if (Array.isArray(value)) return value.includes(args[0]);
+      return String(value ?? "").includes(String(args[0] ?? ""));
+    case "eq":
+      return value === args[0];
+    case "json":
+      return JSON.stringify(value);
+    default:
+      throw new ExpressionSyntaxError(`Unknown filter "${filter}" in expression.`);
+  }
+}
+
+function evalAst(
+  node: ExprNode,
+  context: Record<string, unknown>,
+  rawState: { isRaw: boolean } = { isRaw: false }
+): unknown {
   switch (node.kind) {
     case "literal":
       return node.value;
@@ -550,9 +695,9 @@ function evalAst(node: ExprNode, context: Record<string, unknown>): unknown {
     case "ident":
       return readSafeProperty(context, node.name);
     case "member": {
-      const obj = evalAst(node.object, context);
+      const obj = evalAst(node.object, context, rawState);
       if (node.computed) {
-        const key = evalAst(node.propertyExpr, context);
+        const key = evalAst(node.propertyExpr, context, rawState);
         if (key === undefined || key === null || typeof key === "object" || typeof key === "boolean") {
           return undefined;
         }
@@ -561,36 +706,57 @@ function evalAst(node: ExprNode, context: Record<string, unknown>): unknown {
       return readSafeProperty(obj, node.property);
     }
     case "paren":
-      return evalAst(node.expr, context);
+      return evalAst(node.expr, context, rawState);
     case "unary": {
-      const operand = evalAst(node.operand, context);
+      const operand = evalAst(node.operand, context, rawState);
       if (node.op === "!") {
         return !isTruthy(operand);
+      }
+      if (node.op === "+") {
+        return Number(operand);
       }
       return -Number(operand);
     }
     case "ternary":
-      return isTruthy(evalAst(node.cond, context))
-        ? evalAst(node.whenTrue, context)
-        : evalAst(node.whenFalse, context);
+      return isTruthy(evalAst(node.cond, context, rawState))
+        ? evalAst(node.whenTrue, context, rawState)
+        : evalAst(node.whenFalse, context, rawState);
+    case "pipe": {
+      const inputVal = evalAst(node.input, context, rawState);
+      const argVals = node.args.map((a) => evalAst(a, context, rawState));
+      return applyFilter(node.filter, inputVal, argVals, rawState);
+    }
     case "binary": {
       if (node.op === "??") {
-        const left = evalAst(node.left, context);
-        return left !== undefined && left !== null ? left : evalAst(node.right, context);
+        const left = evalAst(node.left, context, rawState);
+        return left !== undefined && left !== null ? left : evalAst(node.right, context, rawState);
       }
       if (node.op === "||") {
-        const left = evalAst(node.left, context);
-        return isTruthy(left) ? left : evalAst(node.right, context);
+        const left = evalAst(node.left, context, rawState);
+        return isTruthy(left) ? left : evalAst(node.right, context, rawState);
       }
       if (node.op === "&&") {
-        const left = evalAst(node.left, context);
-        return isTruthy(left) ? evalAst(node.right, context) : left;
+        const left = evalAst(node.left, context, rawState);
+        return isTruthy(left) ? evalAst(node.right, context, rawState) : left;
       }
 
-      const left = evalAst(node.left, context);
-      const right = evalAst(node.right, context);
+      const left = evalAst(node.left, context, rawState);
+      const right = evalAst(node.right, context, rawState);
 
       switch (node.op) {
+        case "+":
+          if (typeof left === "string" || typeof right === "string") {
+            return String(left ?? "") + String(right ?? "");
+          }
+          return Number(left) + Number(right);
+        case "-":
+          return Number(left) - Number(right);
+        case "*":
+          return Number(left) * Number(right);
+        case "/":
+          return Number(left) / Number(right);
+        case "%":
+          return Number(left) % Number(right);
         case "===":
           return left === right;
         case "!==":
@@ -650,9 +816,12 @@ export function extractExpressionIdentifiers(expr: string): string[] {
 }
 
 /**
- * Safely parses and evaluates a template expression against `context`.
+ * Safely parses and evaluates a template expression against `context`, returning both value and raw-HTML flag.
  */
-export function evaluateExpression(expr: string, context: Record<string, unknown>): unknown {
+export function evaluateExpressionWithMeta(
+  expr: string,
+  context: Record<string, unknown>
+): { value: unknown; isRaw: boolean } {
   const trimmed = expr.trim();
   if (!trimmed) {
     throw new ExpressionSyntaxError("Condition expression cannot be empty.");
@@ -660,5 +829,14 @@ export function evaluateExpression(expr: string, context: Record<string, unknown
   const tokens = tokenize(trimmed);
   const parser = new ExpressionParser(tokens, trimmed);
   const ast = parser.parse();
-  return evalAst(ast, context);
+  const rawState = { isRaw: false };
+  const value = evalAst(ast, context, rawState);
+  return { value, isRaw: rawState.isRaw };
+}
+
+/**
+ * Safely parses and evaluates a template expression against `context`.
+ */
+export function evaluateExpression(expr: string, context: Record<string, unknown>): unknown {
+  return evaluateExpressionWithMeta(expr, context).value;
 }
