@@ -113,9 +113,9 @@ export class TemplateEngine {
     this.registerTagHandler("class", (node, state) => this.handleClassNode(node, state));
   }
 
-  public async loadData(): Promise<TemplateContext> {
-    if (this.cachedData) return this.cachedData;
-    this.cachedData = await loadGlobalData(this.config, this.vfs);
+  public async loadData(options?: { cacheBust?: boolean }): Promise<TemplateContext> {
+    if (this.cachedData && !options?.cacheBust) return this.cachedData;
+    this.cachedData = await loadGlobalData(this.config, this.vfs, options);
     return this.cachedData;
   }
 

@@ -57,6 +57,7 @@ export async function renderDevPage(options: {
   } = options;
 
   const raw = await Bun.file(templatePath).text();
+  await engine.loadData({ cacheBust: true });
   let rendered = await engine.renderPage(raw, templatePath, { params, props });
   rendered = await photoProcessor.processHtml(rendered, templatePath);
   rendered = await seoEngine.processSeo(rendered, {
@@ -90,7 +91,7 @@ export async function tryServeSeoRoute(
   }
 
   if (pathname === "/sitemap.xml" || pathname === "/rss.xml" || pathname === "/atom.xml") {
-    const globalData = await engine.loadData();
+    const globalData = await engine.loadData({ cacheBust: true });
     const routes = await resolveAllRoutes(config, globalData);
 
     let xml: string | null = null;

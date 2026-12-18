@@ -147,7 +147,7 @@ export function startDevServer(config: ResolvedConfig): DevServerInstance {
           let routeSeo = undefined;
 
           if (loaderPath) {
-            const globalData = await engine.loadData();
+            const globalData = await engine.loadData({ cacheBust: true });
             const loaderResult = await executeStaticLoader(loaderPath, globalData, {
               cacheBust: true,
             });
@@ -172,7 +172,7 @@ export function startDevServer(config: ResolvedConfig): DevServerInstance {
 
       // 2. Try matching dynamic routes ([slug], [page], etc.)
       try {
-        const globalData = await engine.loadData();
+        const globalData = await engine.loadData({ cacheBust: true });
         const routes = await resolveAllRoutes(config, globalData, { cacheBust: true });
         const cleanRequested =
           pathname === "" || pathname === "/" ? "/" : "/" + pathname.replace(/^\/+|\/+$/g, "");

@@ -14,11 +14,25 @@ export type TemplateContext = Record<string, any>;
  */
 export async function loadGlobalData(
   config: ResolvedConfig,
-  vfs: VirtualFileSystem
+  vfs: VirtualFileSystem,
+  options?: { cacheBust?: boolean }
 ): Promise<TemplateContext> {
   const data: TemplateContext = {};
   const publicEnv = loadPublicEnv(config.root);
+  const publicConfig = {
+    site: config.site,
+    base: config.base,
+    build: config.build,
+    seo: config.seo,
+    feeds: config.feeds,
+  };
+  const baseSite = config.site ? { ...config.site } : undefined;
+
   data["env"] = publicEnv;
+  data["config"] = publicConfig;
+  if (baseSite) {
+    data["site"] = { ...baseSite };
+  }
 
   if (!existsSync(config.dataDir)) {
     return data;
@@ -57,7 +71,12 @@ export async function loadGlobalData(
 
       if (isJson) {
         try {
-          data[key] = await vfs.readJson(fullPath);
+          const parsed = await vfs.readJson(fullPath);
+          if (key === "site" && baseSite && parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            data[key] = { ...baseSite, ...parsed };
+          } else {
+            data[key] = parsed;
+          }
         } catch (err: unknown) {
           const relPath = formatTemplatePath(fullPath, config.root);
           throw new BunticTemplateError({
@@ -70,14 +89,27 @@ export async function loadGlobalData(
         }
       } else if (isModule) {
         try {
-          const mod = await import(fullPath);
+          const importPath = options?.cacheBust ? `${fullPath}?t=${Date.now()}` : fullPath;
+          const mod = await import(importPath);
           const loader = mod.default ?? mod.load ?? mod.getData;
+          let loadedVal: unknown;
           if (typeof loader === "function") {
-            data[key] = await loader({ env: publicEnv });
+            loadedVal = await loader({ env: publicEnv, site: baseSite, config: publicConfig });
           } else if (loader !== undefined) {
-            data[key] = loader;
+            loadedVal = loader;
           } else {
-            data[key] = mod;
+            loadedVal = mod;
+          }
+          if (
+            key === "site" &&
+            baseSite &&
+            loadedVal &&
+            typeof loadedVal === "object" &&
+            !Array.isArray(loadedVal)
+          ) {
+            data[key] = { ...baseSite, ...(loadedVal as Record<string, unknown>) };
+          } else {
+            data[key] = loadedVal;
           }
         } catch (err: unknown) {
           logError(`Failed to execute global data loader "${entry}"`, err);

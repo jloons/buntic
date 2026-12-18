@@ -74,6 +74,8 @@ export async function executeStaticLoader(
   const result = await handler({
     data: globalData,
     env: (globalData.env as Record<string, string>) || {},
+    site: globalData.site,
+    config: globalData.config,
   });
 
   if (result && typeof result === "object" && !Array.isArray(result)) {
@@ -403,6 +405,8 @@ async function resolveDynamicRoutes(options: {
     pathsResult = await handler({
       data: globalData,
       env: (globalData.env as Record<string, string>) || {},
+      site: globalData.site,
+      config: globalData.config,
       paginate: createPaginator(baseRouteUrl, {
         trailingSlash: config.build?.trailingSlash,
         base: config.base,

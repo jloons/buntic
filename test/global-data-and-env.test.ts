@@ -196,5 +196,31 @@ describe("Environment Variables & In-Memory Global Data Store", () => {
       expect(rendered).toContain("<h2>Introducción a Buntic</h2>");
       expect(rendered).toContain("<span>Slug: mi-primer-post</span>");
     });
+
+    test("exposes config.site to templates and loaders while merging with data/site.json", async () => {
+      const dataDir = join(TEST_DIR, "data");
+      mkdirSync(dataDir, { recursive: true });
+      writeFileSync(join(dataDir, "site.json"), JSON.stringify({ tagline: "From JSON" }));
+
+      const cfg = createTestConfig();
+      cfg.site = {
+        url: "https://example.org",
+        title: "Config Title",
+        description: "Config Desc",
+      };
+
+      const engine = new TemplateEngine(cfg);
+      const data = await engine.loadData();
+      expect(data.site.url).toBe("https://example.org");
+      expect(data.site.title).toBe("Config Title");
+      expect(data.site.tagline).toBe("From JSON");
+      expect(data.config.site.url).toBe("https://example.org");
+
+      const rendered = await engine.renderPage(
+        `<a href="{{ site.url }}">{{ site.title }} - {{ site.tagline }}</a>`,
+        join(TEST_DIR, "pages/index.html")
+      );
+      expect(rendered).toContain(`<a href="https://example.org">Config Title - From JSON</a>`);
+    });
   });
 });
