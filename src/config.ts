@@ -7,6 +7,14 @@ export function defineConfig(config: BunticConfig): BunticConfig {
   return config;
 }
 
+export function normalizeBasePath(rawBase?: string): string {
+  if (!rawBase || rawBase.trim() === "" || rawBase.trim() === "/") {
+    return "/";
+  }
+  const trimmed = rawBase.trim().replace(/^\/+|\/+$/g, "");
+  return trimmed ? `/${trimmed}` : "/";
+}
+
 /**
  * Discovers the Buntic project root:
  * 1. If an explicit target directory is passed, verifies its existence.
@@ -122,6 +130,11 @@ export async function resolveConfig(
     port: merged.port ?? 3000,
     minify: merged.minify ?? true,
     cssStrategy: merged.cssStrategy ?? "inline",
+    base: normalizeBasePath(merged.base),
+    build: {
+      format: merged.build?.format ?? "directory",
+      trailingSlash: merged.build?.trailingSlash ?? "ignore",
+    },
     site: merged.site,
     seo: merged.seo,
     feeds: merged.feeds,

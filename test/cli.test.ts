@@ -132,8 +132,8 @@ describe("CLI", () => {
     expect(buildProc.exitCode).toBe(0);
     expect(buildOut).toContain("Successfully built 3 page(s)");
     expect(existsSync(join(projectDir, "dist/index.html"))).toBe(true);
-    expect(existsSync(join(projectDir, "dist/about.html"))).toBe(true);
-    expect(existsSync(join(projectDir, "dist/contact.html"))).toBe(true);
+    expect(existsSync(join(projectDir, "dist/about/index.html"))).toBe(true);
+    expect(existsSync(join(projectDir, "dist/contact/index.html"))).toBe(true);
   });
 
   test("init refuses non-empty directory unless --force is passed", async () => {

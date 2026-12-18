@@ -91,18 +91,50 @@ export async function executeStaticLoader(
   return { props: {} };
 }
 
+export interface CleanUrlOptions {
+  format?: "directory" | "file";
+  trailingSlash?: "always" | "never" | "ignore";
+  base?: string;
+}
+
+function normalizeBase(rawBase?: string): string {
+  if (!rawBase || rawBase.trim() === "" || rawBase.trim() === "/") return "/";
+  const trimmed = rawBase.trim().replace(/^\/+|\/+$/g, "");
+  return trimmed ? `/${trimmed}` : "/";
+}
+
+function formatRouteUrl(
+  slug: string,
+  options?: { trailingSlash?: "always" | "never" | "ignore"; base?: string }
+): string {
+  const base = normalizeBase(options?.base);
+  const trailingSlash = options?.trailingSlash ?? "ignore";
+  const cleanSlug = slug.replace(/^\/+|\/+$/g, "");
+
+  if (!cleanSlug) {
+    if (base === "/") return "/";
+    return trailingSlash === "always" ? `${base}/` : base;
+  }
+
+  const withBase = base === "/" ? `/${cleanSlug}` : `${base}/${cleanSlug}`;
+  return trailingSlash === "always" ? `${withBase}/` : withBase;
+}
+
 /**
  * Creates a declarative pagination helper for a given base route URL.
  * Automatically handles page 1 omission for canonical clean URLs.
  */
-export function createPaginator(baseRouteUrl: string) {
-  const normalizedBase = baseRouteUrl === "/" ? "" : baseRouteUrl.replace(/\/+$/, "");
+export function createPaginator(
+  baseRouteUrl: string,
+  options?: { trailingSlash?: "always" | "never" | "ignore"; base?: string }
+) {
+  const normalizedBase = baseRouteUrl === "/" ? "" : baseRouteUrl.replace(/^\/+|\/+$/g, "");
 
   return function paginate<T = unknown>(
     items: T[],
-    options?: PaginateOptions
+    paginateOpts?: PaginateOptions
   ): StaticPathResult[] {
-    const pageSize = Math.max(1, options?.pageSize || 10);
+    const pageSize = Math.max(1, paginateOpts?.pageSize || 10);
     const total = items.length;
     const lastPage = Math.max(1, Math.ceil(total / pageSize));
     const results: StaticPathResult[] = [];
@@ -112,9 +144,21 @@ export function createPaginator(baseRouteUrl: string) {
       const end = start + pageSize;
       const pageData = items.slice(start, end);
 
-      const currentUrl = p === 1 ? (normalizedBase || "/") : `${normalizedBase}/${p}`;
-      const prevUrl = p === 1 ? null : (p === 2 ? (normalizedBase || "/") : `${normalizedBase}/${p - 1}`);
-      const nextUrl = p < lastPage ? `${normalizedBase}/${p + 1}` : null;
+      const currentSlug = p === 1 ? normalizedBase : (normalizedBase ? `${normalizedBase}/${p}` : `${p}`);
+      const prevSlug =
+        p === 1
+          ? null
+          : p === 2
+            ? normalizedBase
+            : normalizedBase
+              ? `${normalizedBase}/${p - 1}`
+              : `${p - 1}`;
+      const nextSlug =
+        p < lastPage ? (normalizedBase ? `${normalizedBase}/${p + 1}` : `${p + 1}`) : null;
+
+      const currentUrl = formatRouteUrl(currentSlug, options);
+      const prevUrl = prevSlug !== null ? formatRouteUrl(prevSlug, options) : null;
+      const nextUrl = nextSlug !== null ? formatRouteUrl(nextSlug, options) : null;
 
       const pageInfo: PaginatePage<T> = {
         data: pageData,
@@ -134,7 +178,7 @@ export function createPaginator(baseRouteUrl: string) {
       results.push({
         params: { page: String(p) },
         props: {
-          ...(options?.props || {}),
+          ...(paginateOpts?.props || {}),
           page: pageInfo,
         },
       });
@@ -188,9 +232,11 @@ export function validateRouteParams(
  */
 export function buildCleanUrl(
   patternRelPath: string,
-  params: Record<string, string>
+  params: Record<string, string>,
+  options?: CleanUrlOptions
 ): { urlPath: string; relOutputPath: string } {
   const isDynamic = isDynamicPattern(patternRelPath);
+  const format = options?.format ?? "directory";
 
   let pathStr = patternRelPath.split(sep).join("/");
   pathStr = pathStr.replace(/\.html$/, "");
@@ -210,24 +256,34 @@ export function buildCleanUrl(
     }
   }
 
-  if (pathStr === "" || pathStr === "index") {
+  let cleanSlug = pathStr.replace(/^\/+|\/+$/g, "");
+  if (cleanSlug === "index") {
+    cleanSlug = "";
+  } else if (cleanSlug.endsWith("/index")) {
+    cleanSlug = cleanSlug.slice(0, -6).replace(/^\/+|\/+$/g, "");
+  }
+
+  if (cleanSlug === "") {
     return {
-      urlPath: "/",
+      urlPath: formatRouteUrl("", options),
       relOutputPath: "index.html",
     };
   }
 
-  let cleanUrl = pathStr;
-  if (cleanUrl.endsWith("/index")) {
-    cleanUrl = cleanUrl.slice(0, -6);
+  if (cleanSlug === "404") {
+    return {
+      urlPath: formatRouteUrl("404", options),
+      relOutputPath: "404.html",
+    };
   }
-  cleanUrl = "/" + cleanUrl.replace(/^\/+|\/+$/g, "");
+
+  const cleanUrl = formatRouteUrl(cleanSlug, options);
 
   let relOutputPath: string;
-  if (isDynamic || isPageParam || patternRelPath.endsWith("index.html")) {
-    relOutputPath = pathStr.replace(/^\/+/, "") + "/index.html";
+  if (format === "file" && !isDynamic && !isPageParam && !patternRelPath.endsWith("index.html")) {
+    relOutputPath = `${cleanSlug}.html`;
   } else {
-    relOutputPath = patternRelPath.split(sep).join("/");
+    relOutputPath = `${cleanSlug}/index.html`;
   }
 
   return {
@@ -272,7 +328,11 @@ async function resolveStaticRoute(options: {
     }
   }
 
-  const { urlPath, relOutputPath } = buildCleanUrl(relPattern, {});
+  const { urlPath, relOutputPath } = buildCleanUrl(relPattern, {}, {
+    format: config.build?.format,
+    trailingSlash: config.build?.trailingSlash,
+    base: config.base,
+  });
   registerRouteOrThrow(urlRegistry, urlPath, relPattern);
 
   return {
@@ -343,7 +403,10 @@ async function resolveDynamicRoutes(options: {
     pathsResult = await handler({
       data: globalData,
       env: (globalData.env as Record<string, string>) || {},
-      paginate: createPaginator(baseRouteUrl),
+      paginate: createPaginator(baseRouteUrl, {
+        trailingSlash: config.build?.trailingSlash,
+        base: config.base,
+      }),
     });
   } catch (err: unknown) {
     logError(`Error executing dynamic loader "${relLoader}"`, err);
@@ -372,7 +435,11 @@ async function resolveDynamicRoutes(options: {
     }
 
     const cleanParams = validateRouteParams(tokens, item.params, relLoader);
-    const { urlPath, relOutputPath } = buildCleanUrl(relPattern, cleanParams);
+    const { urlPath, relOutputPath } = buildCleanUrl(relPattern, cleanParams, {
+      format: config.build?.format,
+      trailingSlash: config.build?.trailingSlash,
+      base: config.base,
+    });
     const sourceDesc = `${relLoader} (params: ${JSON.stringify(cleanParams)})`;
 
     registerRouteOrThrow(urlRegistry, urlPath, sourceDesc);

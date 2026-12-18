@@ -104,6 +104,11 @@ export function startDevServer(config: ResolvedConfig): DevServerInstance {
         return new Response("Bad Request", { status: 400 });
       }
 
+      const basePrefix = config.base && config.base !== "/" ? config.base.replace(/\/+$/, "") : "";
+      if (basePrefix && (pathname === basePrefix || pathname.startsWith(`${basePrefix}/`))) {
+        pathname = pathname.slice(basePrefix.length) || "/";
+      }
+
       if (pathname === "/_buntic/ws") {
         if (srv.upgrade(req)) return;
         return new Response("WebSocket upgrade failed", { status: 400 });
@@ -171,7 +176,14 @@ export function startDevServer(config: ResolvedConfig): DevServerInstance {
         const routes = await resolveAllRoutes(config, globalData, { cacheBust: true });
         const cleanRequested =
           pathname === "" || pathname === "/" ? "/" : "/" + pathname.replace(/^\/+|\/+$/g, "");
-        const matchedRoute = routes.find((r) => r.urlPath === cleanRequested);
+        const matchedRoute = routes.find((r) => {
+          const routeNorm =
+            basePrefix && r.urlPath.startsWith(basePrefix)
+              ? r.urlPath.slice(basePrefix.length) || "/"
+              : r.urlPath;
+          const normClean = routeNorm === "/" ? "/" : routeNorm.replace(/\/+$/, "");
+          return normClean === cleanRequested;
+        });
 
         if (matchedRoute) {
           return await renderDevPage({

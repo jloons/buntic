@@ -21,10 +21,10 @@ describe("Builder", () => {
     expect(result.success).toBe(true);
     expect(result.pagesCount).toBe(3);
 
-    // Verify generated HTML pages
+    // Verify generated HTML pages (directory format by default)
     const indexHtmlPath = join(outDir, "index.html");
-    const aboutHtmlPath = join(outDir, "about.html");
-    const contactHtmlPath = join(outDir, "contact.html");
+    const aboutHtmlPath = join(outDir, "about/index.html");
+    const contactHtmlPath = join(outDir, "contact/index.html");
     expect(existsSync(indexHtmlPath)).toBe(true);
     expect(existsSync(aboutHtmlPath)).toBe(true);
     expect(existsSync(contactHtmlPath)).toBe(true);

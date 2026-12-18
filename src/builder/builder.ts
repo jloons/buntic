@@ -154,7 +154,7 @@ export class Builder {
       root: stagingDir,
       minify: this.config.minify,
       naming: {
-        chunk: "[name]-[hash].[ext]",
+        chunk: "[dir]/[name]-[hash].[ext]",
         asset: "[name]-[hash].[ext]",
         entry: "[dir]/[name].[ext]",
       },

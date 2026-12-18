@@ -686,7 +686,7 @@ describe("Scoped CSS Processor", () => {
 
         // Compare standalone page (<!doctype html> + sibling CSS)
         const devStandaloneHtml = await (await fetch(`http://localhost:${dev.port}/standalone`)).text();
-        const buildStandaloneHtml = await Bun.file(join(tmpDir, "dist/standalone.html")).text();
+        const buildStandaloneHtml = await Bun.file(join(tmpDir, "dist/standalone/index.html")).text();
 
         const devHtmlTag = devStandaloneHtml.match(/<html[^>]*>/)?.[0] || "";
         const buildHtmlTag = buildStandaloneHtml.match(/<html[^>]*>/)?.[0] || "";

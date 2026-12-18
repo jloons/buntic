@@ -70,6 +70,13 @@ export interface PhotoAttributes {
   [key: string]: any;
 }
 
+export interface BuildConfig {
+  /** Output format for HTML pages: "directory" (default: dist/about/index.html) or "file" (dist/about.html) */
+  format?: "directory" | "file";
+  /** Trailing slash policy for generated urlPath, canonical URLs, sitemap and pagination */
+  trailingSlash?: "always" | "never" | "ignore";
+}
+
 export interface BunticConfig {
   root?: string;
   pagesDir?: string;
@@ -83,6 +90,8 @@ export interface BunticConfig {
   port?: number;
   minify?: boolean;
   cssStrategy?: "inline" | "external";
+  base?: string;
+  build?: BuildConfig;
   site?: SiteConfig;
   seo?: SeoConfig;
   feeds?: FeedsConfig;
@@ -102,6 +111,8 @@ export interface ResolvedConfig {
   port: number;
   minify: boolean;
   cssStrategy: "inline" | "external";
+  base?: string;
+  build?: BuildConfig;
   site?: SiteConfig;
   seo?: SeoConfig;
   feeds?: FeedsConfig;

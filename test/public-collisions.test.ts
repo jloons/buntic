@@ -38,7 +38,7 @@ describe("Public Collisions Detection & SEO Respect", () => {
       patternRelativePath: "about.html",
       templateFilePath: join(tmpDir, "pages/about.html"),
       urlPath: "/about",
-      outputFilePath: join(tmpDir, "dist/about.html"),
+      outputFilePath: join(tmpDir, "dist/about/index.html"),
       params: {},
       props: {},
       isDynamic: false,
@@ -58,13 +58,14 @@ describe("Public Collisions Detection & SEO Respect", () => {
     const config = await resolveConfig(tmpDir);
 
     // Place a conflicting file in public/
-    await Bun.write(join(tmpDir, "public/about.html"), "<h1>Public About</h1>");
+    mkdirSync(join(tmpDir, "public/about"), { recursive: true });
+    await Bun.write(join(tmpDir, "public/about/index.html"), "<h1>Public About</h1>");
 
     const collisions = detectPublicCollisions(config, mockRoutes);
     expect(collisions.length).toBe(1);
     expect(collisions[0].type).toBe("route");
-    expect(collisions[0].outputPath).toBe("about.html");
-    expect(collisions[0].publicPath).toContain("about.html");
+    expect(collisions[0].outputPath).toBe("about/index.html");
+    expect(collisions[0].publicPath).toContain("about/index.html");
     expect(collisions[0].conflictWith).toContain("about.html");
   });
 

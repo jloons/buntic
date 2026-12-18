@@ -53,18 +53,42 @@ describe("Dynamic Router & Pagination System", () => {
       expect(isDynamicPattern("about.html")).toBe(false);
     });
 
-    test("builds clean URLs and paths for static pages", () => {
+    test("builds clean URLs and paths for static pages (directory default, file opt-out, 404, trailingSlash, base)", () => {
       const idx = buildCleanUrl("index.html", {});
       expect(idx.urlPath).toBe("/");
       expect(idx.relOutputPath).toBe("index.html");
 
       const about = buildCleanUrl("about.html", {});
       expect(about.urlPath).toBe("/about");
-      expect(about.relOutputPath).toBe("about.html");
+      expect(about.relOutputPath).toBe("about/index.html");
 
       const nested = buildCleanUrl("docs/install.html", {});
       expect(nested.urlPath).toBe("/docs/install");
-      expect(nested.relOutputPath).toBe("docs/install.html");
+      expect(nested.relOutputPath).toBe("docs/install/index.html");
+
+      // Nested index.html must emit products/index.html (not products/index/index.html)
+      const nestedIndex = buildCleanUrl("products/index.html", {});
+      expect(nestedIndex.urlPath).toBe("/products");
+      expect(nestedIndex.relOutputPath).toBe("products/index.html");
+
+      // 404.html always emits 404.html at root
+      const notFound = buildCleanUrl("404.html", {});
+      expect(notFound.urlPath).toBe("/404");
+      expect(notFound.relOutputPath).toBe("404.html");
+
+      // Legacy file format opt-out
+      const fileFormat = buildCleanUrl("about.html", {}, { format: "file" });
+      expect(fileFormat.urlPath).toBe("/about");
+      expect(fileFormat.relOutputPath).toBe("about.html");
+
+      // trailingSlash: "always" + base subpath
+      const withBaseAndSlash = buildCleanUrl(
+        "products/index.html",
+        {},
+        { trailingSlash: "always", base: "/shop" }
+      );
+      expect(withBaseAndSlash.urlPath).toBe("/shop/products/");
+      expect(withBaseAndSlash.relOutputPath).toBe("products/index.html");
     });
 
     test("builds clean URLs for dynamic routes and handles page 1 omission", () => {
