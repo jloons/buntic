@@ -93,6 +93,25 @@ export {
   registerBunticModuleResolver,
   syncProjectTypes,
 } from "./runtime.ts";
+export {
+  parseFrontmatter,
+  parseMarkdown,
+  slugifyHeading,
+  type MarkdownHeading,
+  type MarkdownOptions,
+  type MarkdownResult,
+} from "./content/markdown.ts";
+export {
+  s,
+  defineCollection,
+  getCollection,
+  getEntry,
+  type SchemaType,
+  type CollectionValidator,
+  type CollectionDefinition,
+  type CollectionEntry,
+  type GetCollectionOptions,
+} from "./content/collections.ts";
 export { runCLI } from "./cli.ts";
 
 /**

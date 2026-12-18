@@ -2,6 +2,7 @@ import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { PageRouteInfo, PageSeo, ResolvedConfig } from "../types.ts";
 import type { PhotoProcessor } from "../assets/photo-tag.ts";
+import { parseMarkdown } from "../content/markdown.ts";
 import { resolveAllRoutes } from "../router/routes.ts";
 import { generateAtomXml, generateRss2Xml } from "../seo/feeds.ts";
 import type { SeoMetadataEngine } from "../seo/metadata.ts";
@@ -58,12 +59,44 @@ export async function renderDevPage(options: {
 
   const raw = await Bun.file(templatePath).text();
   await engine.loadData({ cacheBust: true });
-  let rendered = await engine.renderPage(raw, templatePath, { params, props });
+  let pageInputHtml = raw;
+  let mergedProps = props;
+  let effectiveSeo = routeSeo;
+
+  if (templatePath.endsWith(".md")) {
+    const md = parseMarkdown(raw, { filePath: templatePath });
+    const layoutSrc = typeof md.data.layout === "string" ? md.data.layout : undefined;
+    pageInputHtml = layoutSrc
+      ? `<layout src="${layoutSrc}">${md.html}</layout>`
+      : `<!doctype html><html><head><meta charset="utf-8"></head><body>${md.html}</body></html>`;
+    mergedProps = {
+      ...md.data,
+      content: md.html,
+      html: md.html,
+      headings: md.headings,
+      excerpt: md.excerpt,
+      wordCount: md.wordCount,
+      readingTime: md.readingTime,
+      ...props,
+    };
+    if (!effectiveSeo && (md.data.title || md.data.description || md.data.image)) {
+      effectiveSeo = {
+        title: typeof md.data.title === "string" ? md.data.title : undefined,
+        description: typeof md.data.description === "string" ? md.data.description : undefined,
+        image:
+          typeof md.data.image === "string"
+            ? md.data.image
+            : (md.data.image as PageSeo["image"]),
+      };
+    }
+  }
+
+  let rendered = await engine.renderPage(pageInputHtml, templatePath, { params, props: mergedProps });
   rendered = await photoProcessor.processHtml(rendered, templatePath);
   rendered = await seoEngine.processSeo(rendered, {
     templatePath,
     urlPath,
-    routeSeo,
+    routeSeo: effectiveSeo,
   });
   rendered = injectBeforeBodyEnd(rendered, LIVE_RELOAD_SCRIPT);
 

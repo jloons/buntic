@@ -1,5 +1,5 @@
 import { join, relative, sep } from "node:path";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import type {
   FeedItem,
   PageRouteInfo,
@@ -9,6 +9,7 @@ import type {
   ResolvedConfig,
   StaticPathResult,
 } from "../types.ts";
+import { parseMarkdown } from "../content/markdown.ts";
 import { logError, logWarn } from "../utils/logger.ts";
 import { walkFiles } from "../utils/paths.ts";
 
@@ -38,7 +39,7 @@ export function isDynamicPattern(routePattern: string): boolean {
  * Finds a co-located data loader (.data.ts, .data.js, .data.mjs) for a given template file.
  */
 export function findCoLocatedLoader(templateFilePath: string): string | null {
-  const basePath = templateFilePath.replace(/\.html$/, "");
+  const basePath = templateFilePath.replace(/\.(html|md)$/, "");
   const candidates = [
     `${basePath}.data.ts`,
     `${basePath}.data.js`,
@@ -241,7 +242,7 @@ export function buildCleanUrl(
   const format = options?.format ?? "directory";
 
   let pathStr = patternRelPath.split(sep).join("/");
-  pathStr = pathStr.replace(/\.html$/, "");
+  pathStr = pathStr.replace(/\.(html|md)$/, "");
 
   const isPageParam = pathStr.endsWith("/[page]") || pathStr === "[page]";
   const isFirstPage = String(params.page) === "1";
@@ -316,9 +317,76 @@ async function resolveStaticRoute(options: {
   loaderPath: string | null;
   globalData: Record<string, unknown>;
   cacheBust?: boolean;
+  includeDrafts?: boolean;
   urlRegistry: Map<string, string>;
-}): Promise<PageRouteInfo> {
-  const { config, templatePath, relPattern, loaderPath, globalData, cacheBust, urlRegistry } = options;
+}): Promise<PageRouteInfo | null> {
+  const {
+    config,
+    templatePath,
+    relPattern,
+    loaderPath,
+    globalData,
+    cacheBust,
+    includeDrafts,
+    urlRegistry,
+  } = options;
+
+  let mdProps: Record<string, unknown> = {};
+  let mdSeo: PageSeo | undefined;
+  let mdFeed: FeedItem | undefined;
+
+  if (templatePath.endsWith(".md")) {
+    const rawMd = readFileSync(templatePath, "utf8");
+    const parsed = parseMarkdown(rawMd, { filePath: templatePath });
+    if (parsed.data.draft === true && !includeDrafts) {
+      return null;
+    }
+    mdProps = {
+      ...parsed.data,
+      content: parsed.html,
+      html: parsed.html,
+      headings: parsed.headings,
+      excerpt: parsed.excerpt,
+      wordCount: parsed.wordCount,
+      readingTime: parsed.readingTime,
+    };
+    if (
+      parsed.data.title ||
+      parsed.data.description ||
+      parsed.data.image ||
+      parsed.data.noindex !== undefined
+    ) {
+      mdSeo = {
+        title: typeof parsed.data.title === "string" ? parsed.data.title : undefined,
+        description:
+          typeof parsed.data.description === "string" ? parsed.data.description : undefined,
+        image:
+          typeof parsed.data.image === "string"
+            ? parsed.data.image
+            : (parsed.data.image as PageSeo["image"]),
+        noindex: parsed.data.noindex === true,
+        publishedTime:
+          parsed.data.date instanceof Date || typeof parsed.data.date === "string"
+            ? parsed.data.date
+            : undefined,
+        author: typeof parsed.data.author === "string" ? parsed.data.author : undefined,
+        tags: Array.isArray(parsed.data.tags) ? (parsed.data.tags as string[]) : undefined,
+      };
+    }
+    if (parsed.data.feed === true || (parsed.data.feed !== false && parsed.data.date && parsed.data.title)) {
+      mdFeed = {
+        title: String(parsed.data.title || relPattern),
+        description:
+          typeof parsed.data.description === "string" ? parsed.data.description : parsed.excerpt,
+        date:
+          parsed.data.date instanceof Date || typeof parsed.data.date === "string"
+            ? parsed.data.date
+            : undefined,
+        author: typeof parsed.data.author === "string" ? parsed.data.author : undefined,
+        categories: Array.isArray(parsed.data.tags) ? (parsed.data.tags as string[]) : undefined,
+      };
+    }
+  }
 
   let loaderResult: StaticLoaderResult = { props: {} };
   if (loaderPath) {
@@ -343,10 +411,10 @@ async function resolveStaticRoute(options: {
     urlPath,
     outputFilePath: join(config.outDir, relOutputPath),
     params: {},
-    props: loaderResult.props,
+    props: { ...mdProps, ...loaderResult.props },
     isDynamic: false,
-    seo: loaderResult.seo,
-    feed: loaderResult.feed,
+    seo: loaderResult.seo ?? mdSeo,
+    feed: loaderResult.feed ?? mdFeed,
   };
 }
 
@@ -471,14 +539,16 @@ async function resolveDynamicRoutes(options: {
 export async function resolveAllRoutes(
   config: ResolvedConfig,
   globalData: Record<string, unknown>,
-  options?: { cacheBust?: boolean }
+  options?: { cacheBust?: boolean; includeDrafts?: boolean }
 ): Promise<PageRouteInfo[]> {
   const htmlFiles = walkFiles(config.pagesDir, {
     ignoreDotfiles: true,
-    filter: (_abs, entry) => entry.endsWith(".html"),
+    filter: (_abs, entry) => entry.endsWith(".html") || entry.endsWith(".md"),
   });
   const routes: PageRouteInfo[] = [];
   const urlRegistry = new Map<string, string>();
+  const includeDrafts =
+    options?.includeDrafts ?? Boolean((globalThis as Record<string, unknown>).__BUNTIC_DEV_MODE__);
 
   for (const templatePath of htmlFiles) {
     const relPattern = relative(config.pagesDir, templatePath);
@@ -487,17 +557,19 @@ export async function resolveAllRoutes(
     const loaderPath = findCoLocatedLoader(templatePath);
 
     if (!isDynamic) {
-      routes.push(
-        await resolveStaticRoute({
-          config,
-          templatePath,
-          relPattern,
-          loaderPath,
-          globalData,
-          cacheBust: options?.cacheBust,
-          urlRegistry,
-        })
-      );
+      const staticRoute = await resolveStaticRoute({
+        config,
+        templatePath,
+        relPattern,
+        loaderPath,
+        globalData,
+        cacheBust: options?.cacheBust,
+        includeDrafts,
+        urlRegistry,
+      });
+      if (staticRoute) {
+        routes.push(staticRoute);
+      }
     } else {
       routes.push(
         ...(await resolveDynamicRoutes({

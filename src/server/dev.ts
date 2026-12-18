@@ -25,6 +25,7 @@ export interface DevServerInstance {
 }
 
 export function startDevServer(config: ResolvedConfig): DevServerInstance {
+  (globalThis as Record<string, unknown>).__BUNTIC_DEV_MODE__ = true;
   const engine = new TemplateEngine(config);
   const photoProcessor = new PhotoProcessor(config);
   const seoEngine = new SeoMetadataEngine(
@@ -134,8 +135,8 @@ export function startDevServer(config: ResolvedConfig): DevServerInstance {
       const clean = pathname.replace(/^\/+|\/+$/g, "").replace(/\.html$/, "");
       const candidateRelPaths =
         clean === "" || clean === "index"
-          ? ["index.html"]
-          : [`${clean}.html`, join(clean, "index.html")];
+          ? ["index.html", "index.md"]
+          : [`${clean}.html`, `${clean}.md`, join(clean, "index.html"), join(clean, "index.md")];
 
       for (const relCand of candidateRelPaths) {
         const cand = resolveSafeStaticFile(config.pagesDir, relCand);
@@ -241,6 +242,7 @@ export function startDevServer(config: ResolvedConfig): DevServerInstance {
     server,
     port: config.port,
     stop: () => {
+      (globalThis as Record<string, unknown>).__BUNTIC_DEV_MODE__ = false;
       watcher.close();
       server.stop();
     },

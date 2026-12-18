@@ -2,6 +2,7 @@ import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import type { PageRouteInfo, ResolvedConfig } from "../types.ts";
 import { PhotoProcessor } from "../assets/photo-tag.ts";
+import { parseMarkdown } from "../content/markdown.ts";
 import { resolveAllRoutes } from "../router/routes.ts";
 import { generateAtomXml, generateRss2Xml } from "../seo/feeds.ts";
 import { SeoMetadataEngine } from "../seo/metadata.ts";
@@ -121,7 +122,15 @@ export class Builder {
 
     for (const route of routes) {
       const rawContent = await Bun.file(route.templateFilePath).text();
-      let rendered = await this.engine.renderPage(rawContent, route.templateFilePath, {
+      let pageInputHtml = rawContent;
+      if (route.templateFilePath.endsWith(".md")) {
+        const md = parseMarkdown(rawContent, { filePath: route.templateFilePath });
+        const layoutSrc = typeof md.data.layout === "string" ? md.data.layout : undefined;
+        pageInputHtml = layoutSrc
+          ? `<layout src="${layoutSrc}">${md.html}</layout>`
+          : `<!doctype html><html><head><meta charset="utf-8"></head><body>${md.html}</body></html>`;
+      }
+      let rendered = await this.engine.renderPage(pageInputHtml, route.templateFilePath, {
         params: route.params,
         props: route.props,
       });
