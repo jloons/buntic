@@ -16,14 +16,16 @@ Esta skill proporciona las directrices maestras, sintaxis declarativa y reglas d
 
 ## 🛑 Reglas de Oro de Buntic
 
-1. **Cero Dependencias Externas ni `package.json` obligatorio:** No instales paquetes de npm (`sharp`, `@aws-sdk`, `pg`, `ioredis`, `better-sqlite3`, etc.). Utiliza exclusivamente las APIs nativas de Bun (`>=1.4.0`: `Bun.Image`, `Bun.S3Client`, `bun:sqlite`, `Bun.sql`, `RedisClient`, `Bun.build`) y los módulos integrados de Buntic (`defineConfig`, `createOrasStorage`, `OrasClient`). Los proyectos creados con `buntic init` funcionan directamente con el CLI global y solo necesitan `tsconfig.json` (los tipos se sincronizan automáticamente en `.buntic/types/`).
-2. **URLs Limpias por Archivo:** Cada archivo en `pages/` genera una URL limpia sin extensión `.html` (ej. `pages/acerca.html` &rarr; `/acerca` &rarr; `dist/acerca/index.html`).
+1. **Cero Dependencias Externas ni `package.json` obligatorio:** No instales paquetes de npm (`sharp`, `@aws-sdk`, `pg`, `ioredis`, `better-sqlite3`, `marked`, `gray-matter`, `zod`, etc.). Utiliza exclusivamente las APIs nativas de Bun (`>=1.4.0`: `Bun.Image`, `Bun.YAML`, `Bun.markdown`, `Bun.S3Client`, `bun:sqlite`, `Bun.sql`, `RedisClient`, `Bun.build`) y los módulos integrados de Buntic (`defineConfig`, `parseMarkdown`, `getCollection`, `getEntry`, `defineCollection`, `s`, `getImage`, `createOrasStorage`, `OrasClient`). Los proyectos creados con `buntic init` funcionan directamente con el CLI global y solo necesitan `tsconfig.json` (los tipos se sincronizan automáticamente en `.buntic/types/`).
+2. **URLs Limpias por Archivo:** Cada archivo en `pages/` genera por defecto (`build.format: "directory"`) una carpeta limpia sin extensión `.html`: `pages/acerca.html` &rarr; `/acerca` &rarr; `dist/acerca/index.html`, y `pages/products/index.html` &rarr; `/products` &rarr; `dist/products/index.html`. Excepción: `pages/404.html` siempre se emite como `dist/404.html` en raíz y se excluye de `sitemap.xml`. Puedes usar `build: { format: "file" }`, `trailingSlash: "always" | "never" | "ignore"` y `base: "/subpath"` en `buntic.config.ts`.
 3. **Usa `&` para estilizar el elemento raíz en Scoped CSS:** Tanto en `<style scoped>` como en archivos `.css` hermanos (`.html` + `.css`), todo selector **sin `&`** (o `:host`) se compila como descendiente (`.bs-xxxx .clase`) y **NO aplica al elemento raíz**. Para estilizar la raíz o sus estados escribe siempre `& { ... }`, `&:hover { ... }`, `&:hover .hijo { ... }` o `&.activo { ... }` — nunca `.clase-raiz { ... }`.
-4. **Raíz Única en Componentes y Regla 1:1 de Web Components:** Todo componente `.html` y `.svg` debe tener **un único elemento raíz** (tener 0 o >1 elementos raíz lanza `BunticTemplateError`). Los atributos `class` (fusionado y deduplicado), `style` (concatenado), `id`, `role`, `data-*` y `aria-*` pasados en `<component>` se aplican automáticamente a la raíz (salvo que el template los interpole con `{{ ... }}`); el resto de atributos (`title`, `msg`, etc.) quedan como props de datos. Para Web Components: un archivo `.ts`/`.js` por tag (`counter-button.ts` &rarr; `<counter-button>`), y su `.html` hermano puede usar opcionalmente `<template class="...">` como raíz única explícita para fusionar clases/atributos al host (si se omite `<template>`, la raíz queda implícita).
-5. **Espacios de Nombres Reservados y Acceso a Loaders:** `params`, `props`, `env`, `$`, `seo`, `feed`. No los uses como identificadores en `data/*.json`. En plantillas HTML, los datos devueltos por un loader `.data.ts` (estático o dinámico) se consumen siempre bajo `props.*` (ej. `{{ props.product.name }}`, `<each in="props.featured">`, `{{ props.page.currentPage }}`), los parámetros de ruta bajo `params.*` y claves raíz con caracteres especiales vía `$['clave-con-guion']`.
-6. **No uses `<img>` crudo cuando optimices ni `<photo>` para SVG:** Usa `<photo>` exclusivamente para imágenes rasterizadas (compresión WebP, dimensiones anti-CLS automáticas y `srcset`). Para gráficos vectoriales SVG usa `<component src="...svg" />` cuando necesites estilizarlos inline (colores vía `currentColor`, clases o accesibilidad) o `<img src="/icono.svg">` apuntando a `public/` para SVGs estáticos externos.
-7. **No dupliques metadatos en `<head>`:** Usa la etiqueta `<seo>` en la página o el objeto `seo` en el loader hermano para que Buntic genere los metatags OpenGraph, Twitter y canonical consolidados.
-8. **Tokens de color en variables CSS:** Centraliza colores en un archivo dedicado (ej. `src/styles/colors.css` importado con `@import "./colors.css";` desde `src/styles/main.css`) y evita colores hardcodeados en componentes y páginas.
+4. **Raíz Única en Componentes y Regla 1:1 de Web Components:** Todo componente `.html` y `.svg` debe tener **un único elemento raíz** (tener 0 o >1 elementos raíz lanza `BunticTemplateError`). Los atributos `class` (fusionado y deduplicado), `style` (concatenado), `id`, `role`, `data-*` y `aria-*` pasados en `<component>` se aplican automáticamente a la raíz (salvo que el template los interpole con `{{ ... }}`); el resto de atributos (`title`, `msg`, `show="{{ false }}"`, etc.) llegan como props de datos preservando su tipo JS cuando se pasan vía `{{ expr }}`. Para Web Components: un archivo `.ts`/`.js` por tag en `components/` (`counter-button.ts` &rarr; `<counter-button>`), y su `.html` hermano puede usar opcionalmente `<template class="...">` como raíz única explícita. Los archivos `*.data.ts` o utilidades en `pages/`, `data/`, `lib/`, `content/`, `storage/` se excluyen automáticamente del escaneo de Web Components.
+5. **Espacios de Nombres Reservados, `site`/`config` y Acceso a Loaders:** `params`, `props`, `env`, `$`, `config` son reservados. `site` proviene de `config.site` en `buntic.config.ts` y se fusiona automáticamente con `data/site.json` o `data/site.ts` si existen. En plantillas HTML, los datos devueltos por un loader `.data.ts` (estático o dinámico) se consumen bajo `props.*` (ej. `{{ props.product.name }}`, `<each in="props.featured">`, `{{ props.page.currentPage }}`), los parámetros de ruta bajo `params.*` y claves con caracteres especiales vía `$['clave-con-guion']`.
+6. **Escape HTML por Defecto (`{{ }}`) vs HTML Crudo (`{{{ }}}` / `| raw`):** `{{ expr }}` **escapa HTML por defecto** en texto y atributos (no dentro de `<script>`/`<style>`) para prevenir XSS. Cuando necesites inyectar HTML confiable (por ejemplo, cuerpo renderizado desde Markdown `props.post.html`), usa `{{{ props.post.html }}}` o `{{ props.post.html | raw }}`.
+7. **No uses `<img>` crudo cuando optimices ni `<photo>` para SVG:** Usa `<photo>` exclusivamente para imágenes rasterizadas (WebP/JPEG/PNG/AVIF, dimensiones anti-CLS automáticas, `srcset`, `quality`, `fit`, `placeholder="blur"`). Para obtener URLs optimizadas en loaders/JS (ej. `data-large` en lightboxes) usa `getImage()`. Para gráficos vectoriales SVG usa `<component src="...svg" />` o `<img src="/icono.svg">` apuntando a `public/`.
+8. **Transiciones entre Páginas con CSS Nativo (sin JS SPA Router):** Buntic es un generador **MPA (Multi-Page Application)** puro sin router cliente ni hidratación SPA. Para animar transiciones entre páginas usa exclusivamente **Cross-Document View Transitions nativas del navegador**: `@view-transition { navigation: auto; }`, `view-transition-name` en elementos compartidos y `@media (prefers-reduced-motion: reduce)` en CSS global.
+9. **No dupliques metadatos en `<head>`:** Usa `<seo>` o `seo` en el loader hermano para metatags OpenGraph, Twitter, `article:*`, `robots` (`noindex`) y canonical. Si ya tienes una imagen OG final en `public/` (ej. `/og/index.jpg`), pasa `optimize-image="false"` en `<seo>` o `{ src: "/og/index.jpg", optimize: false }` para evitar que se re-codifique a WebP.
+10. **Tokens de color en variables CSS:** Centraliza colores en un archivo dedicado (ej. `src/styles/colors.css` importado con `@import "./colors.css";` desde `src/styles/main.css`) y evita colores hardcodeados en componentes y páginas.
 
 ---
 
@@ -136,10 +138,19 @@ Inyecta en `<head>` el `<title>`, `<link rel="canonical">`, OpenGraph y Twitter 
 ```
 
 ### 5. Bucles e Iteración (`<each>` y fallbacks `<none>`, `<else>`, `<default>`)
+- Sobre **objetos**: las claves del objeto se inyectan directamente en el contexto (`{{ name }}`) y opcionalmente bajo el alias `as="..."`.
+- Sobre **primitivos** (`string[]`, `number[]`): la variable disponible es `{{ item }}` o `{{ this }}` (no `.`), o tu alias `as="tag"`.
+- **Variables de iteración automáticas** disponibles en todo `<each>`: `index` (0-based), `index1` (1-based), `first` (boolean), `last` (boolean) y `count` (total de elementos).
+
 ```html
 <!-- Con Auto-spread automático de claves a las props del componente -->
 <each src="../data/features.json">
   <component src="../components/card.html" />
+</each>
+
+<!-- Sobre primitivos con alias e índice -->
+<each in="props.tags" as="tag">
+  <span>#{{ index1 }} {{ tag }}</span>
 </each>
 
 <!-- Con alias explícito y fallbacks -->
@@ -156,8 +167,12 @@ Inyecta en `<head>` el `<title>`, `<link rel="canonical">`, OpenGraph y Twitter 
 </each>
 ```
 
-### 6. Decisiones, Clases Dinámicas y Expresiones (`<if>`, `<unless>`, `<match>`, `<class>` y `{{ ... }}`)
-Todas las etiquetas de control de flujo son de **una sola palabra** (sin guiones, evitando colisiones con Web Components) y soportan **expresiones seguras en `is="..."` y `{{ ... }}`** (sin `eval`: `!`, `===`, `!==`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `??`, `? :`, paréntesis, acceso `[...]` / `$['clave']`, rutas anidadas y `.length`; con *truthiness* híbrido donde `0` y `[]` son *falsy*) así como **atributos literales tipados estrictos** (`string`, `number`, `boolean`, `min`, `max`):
+### 6. Decisiones, Clases Dinámicas, Expresiones y Filtros (`<if>`, `<unless>`, `<match>`, `<class>`, `{{ ... }}`, `{{{ ... }}}`)
+Todas las etiquetas de control de flujo son de **una sola palabra** (sin guiones, evitando colisiones con Web Components) y soportan **expresiones seguras sin `eval` en `is="..."` y `{{ ... }}`**:
+- **Soportado:** aritmética (`+`, `-`, `*`, `/`, `%`), negación (`!`), comparaciones (`===`, `!==`, `==`, `!=`, `<`, `<=`, `>`, `>=`), lógica (`&&`, `||`, `??`, `? :`), paréntesis, acceso `[...]` / `$['clave']`, rutas anidadas, `.length` y **filtros pipe (`|`)**: `raw`, `default(val)`, `upper`, `lower`, `trim`, `slug`, `date(locale?, style?)`, `currency(code?, locale?)`, `startsWith(prefix)`, `includes(sub)`, `eq(val)`, `json`.
+- **No soportado (eval-free):** llamadas a métodos JS arbitrarios (`.slice()`, `.map()`, `.startsWith()`), asignaciones (`=`) o bucles imperativos. Usa filtros `|` o calcula en el loader `.data.ts`.
+- **Escape HTML:** `{{ expr }}` escapa HTML por defecto; usa `{{{ expr }}}` o `{{ expr | raw }}` para insertar HTML confiable sin escapar.
+- **Props en `<layout>`:** los atributos pasados en `<layout src="..." active="blog" showHero="{{ false }}">` quedan disponibles en el layout bajo el contexto raíz y `props.*`.
 
 ```html
 <!-- Atributo condicional: elimina la etiqueta si la expresión es falsa -->
@@ -248,16 +263,29 @@ Todas las etiquetas de control de flujo son de **una sola palabra** (sin guiones
 
 ---
 
-## 📊 Catálogo de Loaders de Datos (`.data.ts`)
+## 📊 Catálogo de Loaders, Markdown, Content Collections y Endpoints
+
+### Contexto exacto recibido por cada función
+- **`data/*.ts` (loaders globales):** recibe `{ env, site, config }`. Se ejecuta una vez en `buntic build` y se recarga en `buntic dev` con *cache-busting*.
+- **`pages/*.data.ts` (loader estático):** recibe `{ data, env, site, config, getImage }` y retorna `{ props, seo?, feed? }`.
+- **`pages/**/[slug].data.ts` (loader dinámico):** recibe `{ data, env, site, config, getImage, paginate }` y retorna `Array<{ params, props?, seo?, feed? }>`.
+- **Endpoints `pages/**/*.<ext>.ts` (no HTML):** exporta `GET` o `default` (y `getStaticPaths` si es dinámico con `[slug]` o `[...slug]`), recibe `{ data, env, site, config, getImage, params, props }` y retorna `Response | Uint8Array | string | object`.
+
+### Markdown y Content Collections Nativos (`Bun.YAML` + `Bun.markdown`)
+- **Páginas `.md` directas en `pages/`:** soportan frontmatter YAML (`layout`, `title`, `description`, `image`, `date`, `author`, `tags`, `draft: true`), tablas GFM, task lists e imágenes co-located (`./foto.jpg` → `<photo>`). Los `draft: true` se ven en `dev` y se omiten en `build`.
+- **Colecciones (`src/content/<nombre>/`):** usa `getCollection(name, { schema })`, `getEntry(name, slug)`, `defineCollection()` y `s` (`s.object`, `s.string`, `s.date`, `s.array`, `s.optional`, `s.enum`) sin dependencias externas. También puedes usar `parseMarkdown(raw)` directamente.
 
 ### Loader Co-ubicado para Página Estática (`pages/index.data.ts`)
 Se ejecuta tanto en `buntic dev` (con recarga en vivo al editar) como en `buntic build`:
 ```ts
-export default async function({ data, env }) {
+import type { StaticLoaderContext, StaticProps } from "buntic";
+
+export default async function ({ data, site }: StaticLoaderContext): Promise<StaticProps> {
   const products = data.products || [];
   return {
     props: {
       featured: products.filter((p: any) => p.featured),
+      canonicalBase: site?.url,
     },
     seo: {
       title: "Inicio | Mi Catálogo",
@@ -270,31 +298,45 @@ En `pages/index.html`, consume `<each in="props.featured">`.
 
 ### Loader Dinámico Estándar (`pages/blog/[slug].data.ts`)
 ```ts
-import { Database } from "bun:sqlite";
+import { getCollection, s, type DynamicPaths } from "buntic";
 
-export default async function({ data, env, paginate }) {
-  const db = new Database("blog.db");
-  const posts = db.query("SELECT * FROM articulos").all();
-  db.close();
+const postSchema = s.object({
+  title: s.string(),
+  date: s.date(),
+  description: s.optional(s.string()),
+});
+
+export default async function (): Promise<DynamicPaths> {
+  const posts = await getCollection("blog", { schema: postSchema });
 
   return posts.map((post) => ({
     params: { slug: post.slug },
     props: { post },
     seo: {
-      title: post.title,
-      description: post.summary,
-      image: { key: post.coverKey } // Social Card 1200x630 desde storage
+      title: post.data.title,
+      description: post.data.description || post.excerpt,
+      type: "article",
+      publishedTime: post.data.date,
     },
     feed: {
-      title: post.title,
-      description: post.summary,
-      date: post.created_at,
-      author: post.author
-    }
+      title: post.data.title,
+      description: post.excerpt,
+      date: post.data.date,
+      content: post.html,
+    },
   }));
 }
 ```
-> Para PostgreSQL o Redis en `data/*.ts` o `pages/**/*.data.ts`, usa los clientes nativos `import { SQL, RedisClient } from "bun";`.
+> Para SQLite, PostgreSQL o Redis en `data/*.ts` o `pages/**/*.data.ts`, usa los clientes nativos `import { Database } from "bun:sqlite"` y `import { SQL, RedisClient } from "bun"`.
+
+### Rutas Catch-All `[...slug]` y Endpoints No HTML (`pages/search.json.ts`)
+- Usa `[...slug]` en rutas HTML o endpoints cuando necesites capturar múltiples segmentos (`docs/guia/instalacion`).
+- Crea endpoints como `pages/search.json.ts` o `pages/custom.xml.ts` exportando `GET`:
+```ts
+export async function GET({ data, site }: any) {
+  return { site: site?.url, items: data.products || [] };
+}
+```
 
 ### Paginación Automática con `paginate()` (`pages/articulos/[page].data.ts`)
 ```ts
@@ -365,19 +407,26 @@ export default defineConfig({
   port: 3000,
   minify: true,
   cssStrategy: "inline", // "inline" (por defecto) o "external"
+  base: "/",             // subdirectorio opcional (ej. "/docs")
+  build: {
+    format: "directory", // "directory" (dist/acerca/index.html) o "file" (dist/acerca.html)
+    trailingSlash: "ignore", // "always" | "never" | "ignore"
+  },
   defaultStorage: process.env.STORAGE_BACKEND || "oci",
   site: {
     url: "https://misitio.com",
     title: "Mi Proyecto",
     description: "Sitio web generado con Buntic",
+    siteName: "Mi Proyecto",
+    locale: "es_ES",
   },
   seo: {
-    sitemap: true, // dist/sitemap.xml
+    sitemap: true, // dist/sitemap.xml (excluye 404 y noindex automáticamente)
     robots: true,  // dist/robots.txt
   },
   feeds: {
-    rss: true,     // dist/rss.xml
-    atom: true,    // dist/atom.xml
+    rss: true,     // dist/rss.xml (solo genera lo que actives explícitamente)
+    atom: false,   // dist/atom.xml
   }
 });
 ```
@@ -399,17 +448,19 @@ export default defineConfig({
 
 ---
 
-## 📖 Referencias Detalladas
+## 📖 Referencias Detalladas Offline (Autocontenidas)
 
-Para consultas profundas sobre subsistemas específicos, revisa la documentación oficial:
-- 📑 [Plantillas y Sintaxis](https://github.com/jloons/buntic/blob/main/docs/templating.md)
-- 🎨 [Estilos Scoped y Grafo CSS](https://github.com/jloons/buntic/blob/main/docs/scoped-css.md)
-- 🧩 [Web Components y Shadow DOM](https://github.com/jloons/buntic/blob/main/docs/web-components.md)
-- 🗺️ [Enrutamiento y Rutas Dinámicas](https://github.com/jloons/buntic/blob/main/docs/routing-and-pages.md)
-- 📊 [Datos, Loaders y Entorno](https://github.com/jloons/buntic/blob/main/docs/data-and-loaders.md)
-- 🗄️ [Motores SQL y Redis Nativos](https://github.com/jloons/buntic/blob/main/docs/databases-sql.md)
-- 📑 [Paginación Automática](https://github.com/jloons/buntic/blob/main/docs/pagination.md)
-- 🖼️ [Optimización de Imágenes](https://github.com/jloons/buntic/blob/main/docs/assets-and-images.md)
-- 🗄️ [Storage Loaders (OCI Registry / ORAS y S3)](https://github.com/jloons/buntic/blob/main/docs/storage-loaders.md)
-- 🔍 [Suite SEO y Feeds](https://github.com/jloons/buntic/blob/main/docs/seo.md)
-- ⌨️ [Referencia del CLI](https://github.com/jloons/buntic/blob/main/docs/cli.md)
+Toda la documentación técnica de Buntic está incluida localmente en esta skill para consulta sin acceso a internet:
+- 📋 [Ejemplos y Recetas Canónicas](./examples/README.md) (incluye galería/lightbox con `getImage()`, búsqueda JSON, 404, Markdown y **View Transitions con CSS nativo**)
+- 📑 [Plantillas y Sintaxis](./references/templating.md)
+- 📝 [Markdown Nativo y Content Collections](./references/markdown-and-collections.md)
+- 🎨 [Estilos Scoped y Grafo CSS](./references/scoped-css.md)
+- 🧩 [Web Components y Shadow DOM](./references/web-components.md)
+- 🗺️ [Enrutamiento, Catch-All y Endpoints](./references/routing-and-pages.md)
+- 📊 [Datos, Loaders y Entorno](./references/data-and-loaders.md)
+- 🗄️ [Motores SQL y Redis Nativos](./references/databases-sql.md)
+- 📑 [Paginación Automática](./references/pagination.md)
+- 🖼️ [Optimización de Imágenes (`<photo>` y `getImage()`)](./references/assets-and-images.md)
+- 🗄️ [Storage Loaders (OCI Registry / ORAS y S3)](./references/storage-loaders.md)
+- 🔍 [Suite SEO, Metadatos y Feeds](./references/seo.md)
+- ⌨️ [Referencia del CLI](./references/cli.md)

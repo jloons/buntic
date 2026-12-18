@@ -4,9 +4,9 @@ Este documento define la visión técnica y las etapas de desarrollo planificada
 
 ---
 
-## 📍 Estado Actual: v0.6.0 (Expresiones Inline, Contexto `$`, Directiva `<class>` y Named Slots)
+## 📍 Estado Actual: v0.7.0 (Markdown/YAML Nativos, Content Collections, Endpoints, `getImage()` y Escape Seguro)
 
-Buntic cuenta con un motor de compilación basado en un **mini-AST HTML unificado sin dependencias**, cobertura de pruebas completa (185+ tests pasando) y cero dependencias de terceros:
+Buntic cuenta con un motor de compilación basado en un **mini-AST HTML unificado sin dependencias**, cobertura de pruebas completa (199+ tests pasando) y cero dependencias de terceros:
 
 - [x] **Mini-AST HTML Unificado y Motor de Plantillas Declarativo:**
   - Parser y serializador HTML balanceado único (`src/template/html-ast.ts`) compartido por todas las etiquetas (`<layout>`, `<component>`, `<slot>`, `<each>`, `<if>`, `<unless>`, `<match>`, `<style scoped>`, Web Components DSD, `<photo>` y `<seo>`), inmune a comentarios HTML, bloques `<script>`/`<style>` y operadores `>` dentro de comillas.
@@ -106,10 +106,15 @@ Consolidación de la plataforma para su adopción a gran escala, extensibilidad 
 - [ ] **Sistema de Plugins y Lifecycle Hooks:**
   - Ganchos configurables en `buntic.config.ts`: `beforeBuild`, `afterBuild`, `onTransformHtml`, `onPageRender`.
   - API de plugins para transformar código, procesar assets adicionales o integrarse con servicios de analíticas.
-- [ ] **Soporte Nativo para Markdown / Frontmatter:**
-  - Renderizado automático de archivos `.md` en `pages/`.
-  - Extracción de metadatos YAML de frontmatter hacia las variables del layout.
-  - Layouts por defecto configurables para artículos o documentación técnica.
+- [x] **Soporte Nativo para Markdown / Frontmatter y Content Collections (`Bun.YAML` + `Bun.markdown`):**
+  - Renderizado automático de archivos `.md` en `pages/` con layouts, metadatos SEO/feed, `draft: true` por entorno e imágenes co-located vía `<photo>`.
+  - Extracción de metadatos YAML de frontmatter con `Bun.YAML.parse` y HTML GFM con `Bun.markdown`, exponiendo `headings`, `excerpt`, `wordCount` y `readingTime`.
+  - API `getCollection()`, `getEntry()`, `defineCollection()` y validador ligero `s` sin dependencias externas.
+- [x] **Endpoints No HTML (`pages/**/*.ts`), Rutas Catch-All `[...slug]` y `getImage()`:**
+  - Endpoints estáticos y dinámicos (`.json.ts`, `.xml.ts`, `.txt.ts`) y parámetros catch-all `[...slug]`.
+  - API programática `getImage()` con procesamiento paralelo acotado, `placeholder="blur"` (ThumbHash) y opciones `quality`/`format`/`fit`.
+  - Escape HTML por defecto en `{{ ... }}` con sintaxis raw `{{{ ... }}}` / `| raw`, aritmética segura, filtros declarativos (`|`), props en `<layout>` y props tipadas en `<component>`.
+  - Salida limpia `build.format: "directory"` por defecto (`dist/acerca/index.html`, `dist/404.html`), `trailingSlash` y `base`.
 - [ ] **Compilación a Binario Único (`bun build --compile`):**
   - Capacidad de compilar tanto el CLI como sitios generados en un solo binario autocontenido y ejecutable sin requerir Bun instalado en la máquina destino.
 - [x] **Compilación de Paquete npm y Scaffolding CLI (`buntic init`):**

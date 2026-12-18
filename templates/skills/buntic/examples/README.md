@@ -175,3 +175,73 @@ Con CSS hermano co-ubicado (`src/icons/clipboard.css`):
 }
 ```
 O con `<style scoped>` directamente dentro del archivo SVG. Los atributos como `class`, `width`, `height`, `aria-*` y `role` pasados en `<component>` se fusionan directamente sobre la etiqueta `<svg>` raíz sin duplicar clases.
+
+---
+
+## 8. Transiciones entre Páginas con CSS Nativo (MPA sin JS)
+
+En `src/styles/main.css` (Buntic no usa router SPA de JS; aprovecha las Cross-Document View Transitions nativas del navegador):
+
+```css
+@view-transition {
+  navigation: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  @view-transition {
+    navigation: none;
+  }
+}
+
+.product-hero {
+  view-transition-name: product-hero;
+}
+```
+
+---
+
+## 9. Galería / Lightbox con `getImage()` y `placeholder="blur"`
+
+En `src/pages/galeria.data.ts`:
+```ts
+import type { StaticLoaderContext, StaticProps } from "buntic";
+
+export default async function ({ getImage }: StaticLoaderContext): Promise<StaticProps> {
+  const photos = ["/assets/colmena-1.jpg", "/assets/colmena-2.jpg"];
+  const items = await Promise.all(
+    photos.map(async (src) => {
+      const large = await getImage({ src, width: 1600, format: "webp", quality: 85 });
+      return { src, largeSrc: large.src };
+    })
+  );
+  return { props: { items } };
+}
+```
+
+En `src/pages/galeria.html`:
+```html
+<each in="props.items" as="item">
+  <a href="{{ item.largeSrc }}" data-lightbox>
+    <photo src="{{ item.src }}" widths="400,800" placeholder="blur" alt="Apiario" />
+  </a>
+</each>
+```
+
+---
+
+## 10. Endpoint JSON de Búsqueda (`src/pages/search.json.ts`) y Página `404.html`
+
+```ts
+import { getCollection } from "buntic";
+
+export async function GET() {
+  const posts = await getCollection("blog");
+  return posts.map((p) => ({
+    title: p.data.title,
+    url: `/blog/${p.slug}`,
+    excerpt: p.excerpt,
+  }));
+}
+```
+
+Para `404`: crea `src/pages/404.html`. Buntic lo emite siempre como `dist/404.html` en raíz y lo excluye automáticamente de `dist/sitemap.xml`.

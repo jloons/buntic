@@ -12,12 +12,13 @@ Sin extensiones de archivo propietarias, sin `node_modules` de cientos de megaby
 
 - ⚡ **100% Nativo de Bun (`>=1.4.0`):** Aprovecha al máximo `Bun.build`, `Bun.serve`, `Bun.Image`, `Bun.S3Client`, `bun:sqlite`, `Bun.sql`, y `Bun.redis`.
 - 📦 **Cero Dependencias Externas y Sin `package.json`:** Instala Buntic una sola vez de forma global y crea proyectos limpios con solo HTML, CSS, TypeScript y `tsconfig.json`.
-- 🖼️ **Pipeline de Imágenes Nativo (`<photo>`):** Compresión automática a WebP a velocidad C++, cálculo de dimensiones anti-CLS y generación responsiva de `srcset` y `sizes`.
+- 🖼️ **Pipeline de Imágenes Nativo (`<photo>` y `getImage()`):** Compresión automática a WebP/JPEG/PNG/AVIF a velocidad C++, cálculo de dimensiones anti-CLS, `placeholder="blur"` (ThumbHash), procesamiento paralelo acotado y generación responsiva de `srcset` y `sizes`.
+- 📝 **Markdown, YAML y Content Collections Nativos:** Basado en `Bun.YAML` y `Bun.markdown` (GFM, headings TOC, `readingTime`, `draft` por entorno, `getCollection()` y validador `s` sin Zod).
 - 🗄️ **Storage Loaders Remotos (`storage/`):** Integración nativa con **Amazon S3 / R2 / MinIO** y servidores **OCI Registry / Docker Registry** vía `OrasClient` y `createOrasStorage` con versionado por tags y caché inmutable persistente por ETag/Digest en `.buntic/cache/images`.
-- 🔍 **Suite SEO Out-of-the-Box:** Componente `<seo>`, generación dinámica de `sitemap.xml`, `robots.txt` configurable y feeds RSS 2.0 y Atom 1.0.
+- 🔍 **Suite SEO Out-of-the-Box:** Componente `<seo>` (`og:*`, `article:*`, `robots`, passthrough `optimize: false`), generación dinámica de `sitemap.xml` (excluyendo `404`/`noindex`), `robots.txt` configurable y feeds RSS 2.0 y Atom 1.0.
 - 📱 **Tarjetas Sociales Automáticas:** Generación de tarjetas OpenGraph y Twitter Cards a tamaño estándar 1200x630 WebP a partir de imágenes locales o remotas en S3/OCI.
-- 🚀 **Enrutamiento Dinámico, SQL y Redis:** Parámetros en rutas (`pages/[slug].html`), loaders `.data.ts`, integración directa con SQLite, PostgreSQL y Redis, y paginación declarativa.
-- 📑 **Plantillas Declarativas sobre Mini-AST Unificado:** Usa `<layout>`, `<component>` (con múltiples `slot="..."`), `<each>`, `<if>`, `<unless>`, `<match>`/`<case>` y `<class>` con anidamiento balanceado a cualquier profundidad, fusión automática de clases y atributos en componentes (`.html`, `.svg` y Web Components con `<template>` raíz opcional), expresiones seguras sin `eval` en `is="..."` y `{{ ... }}` (`?:`, `??`, `$['clave']`) y reportes de error `BunticTemplateError` con archivo, línea exacta y *code frame*.
+- 🚀 **Enrutamiento Dinámico, Catch-All `[...slug]`, Endpoints No HTML, SQL y Redis:** Parámetros en rutas (`pages/[slug].html`, `pages/[...slug].html`), endpoints (`pages/search.json.ts`), loaders `.data.ts`, integración directa con SQLite, PostgreSQL y Redis, y paginación declarativa.
+- 📑 **Plantillas Declarativas sobre Mini-AST Unificado:** Usa `<layout>` (con props), `<component>` (con props tipadas y múltiples `slot="..."`), `<each>` (con `index`/`index1`/`first`/`last`), `<if>`, `<unless>`, `<match>`/`<case>` y `<class>`, escape HTML por defecto en `{{ ... }}` y sintaxis raw `{{{ ... }}}` / `| raw`, aritmética y filtros declarativos sin `eval`.
 - 🧩 **Componentes SVG Nativos:** Inclusión inline con `<component src="...svg" />`, passthrough de atributos (`class`, `width`, `aria-*`), `<style scoped>`, CSS hermano co-ubicado (`.svg` + `.css`) y compatibilidad con DSD.
 - 🎨 **Estilos Scoped Nativos:** Escribe `<style scoped>` dentro de cualquier elemento con sintaxis `&` o `:host`, deduplicación automática y cero FOUC.
 - 🔄 **Live-Reload Integrado:** Servidor de desarrollo con WebSockets nativos y recarga en caliente automática.
@@ -121,7 +122,8 @@ mi-sitio/
 - [Sistema de Paginación Automática](https://github.com/jloons/buntic/blob/main/docs/pagination.md)
 
 ### 🖼️ Assets, Cloud y SEO (Fase 2)
-- [Optimización de Imágenes con `<photo>`](https://github.com/jloons/buntic/blob/main/docs/assets-and-images.md)
+- [Optimización de Imágenes con `<photo>` y `getImage()`](https://github.com/jloons/buntic/blob/main/docs/assets-and-images.md)
+- [Markdown Nativo y Content Collections](https://github.com/jloons/buntic/blob/main/docs/markdown-and-collections.md)
 - [Storage Loaders Remotos (S3, R2, MinIO y OCI)](https://github.com/jloons/buntic/blob/main/docs/storage-loaders.md)
 - [Suite SEO, Metadatos Sociales y Feeds](https://github.com/jloons/buntic/blob/main/docs/seo.md)
 
