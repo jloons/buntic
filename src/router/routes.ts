@@ -10,6 +10,7 @@ import type {
   StaticPathResult,
 } from "../types.ts";
 import { parseMarkdown } from "../content/markdown.ts";
+import { getMimeType } from "../server/dev-helpers.ts";
 import { logError, logWarn } from "../utils/logger.ts";
 import { walkFiles } from "../utils/paths.ts";
 
@@ -20,19 +21,32 @@ export interface StaticLoaderResult {
 }
 
 /**
- * Extracts parameter tokens from a route path, e.g. "blog/[slug].html" -> ["slug"]
+ * Extracts parameter tokens from a route path, e.g. "blog/[slug].html" -> ["slug"],
+ * "docs/[...slug].html" -> ["slug"].
  */
 export function extractRouteTokens(routePattern: string): string[] {
-  const matches = routePattern.match(/\[([a-zA-Z0-9_-]+)\]/g);
+  const matches = routePattern.match(/\[(?:\.\.\.)?([a-zA-Z0-9_-]+)\]/g);
   if (!matches) return [];
-  return matches.map((m) => m.slice(1, -1));
+  return matches.map((m) => m.slice(1, -1).replace(/^\.\.\./, ""));
 }
 
 /**
  * Checks whether a relative path contains dynamic parameter brackets.
  */
 export function isDynamicPattern(routePattern: string): boolean {
-  return /\[[a-zA-Z0-9_-]+\]/.test(routePattern);
+  return /\[(?:\.\.\.)?[a-zA-Z0-9_-]+\]/.test(routePattern);
+}
+
+export function isCatchAllToken(routePattern: string, token: string): boolean {
+  return routePattern.includes(`[...${token}]`);
+}
+
+export function isEndpointFile(filePathOrName: string): boolean {
+  const normalized = filePathOrName.replace(/\\/g, "/");
+  if (/\.data\.(ts|js|mjs)$/i.test(normalized) || normalized.endsWith(".d.ts")) {
+    return false;
+  }
+  return /\.[a-z0-9]+\.(ts|js|mjs)$/i.test(normalized);
 }
 
 /**
@@ -197,7 +211,8 @@ export function createPaginator(
 export function validateRouteParams(
   requiredTokens: string[],
   params: Record<string, unknown>,
-  loaderPath: string
+  loaderPath: string,
+  patternRelPath = ""
 ): Record<string, string> {
   const cleanParams: Record<string, string> = {};
 
@@ -211,14 +226,25 @@ export function validateRouteParams(
       );
     }
 
-    const strVal = String(rawVal).trim();
+    let strVal = String(rawVal).trim();
+    const isCatchAll = patternRelPath ? isCatchAllToken(patternRelPath, token) : false;
+    if (isCatchAll) {
+      strVal = strVal.replace(/^\/+|\/+$/g, "");
+    }
+
     if (strVal === "") {
       throw new Error(
         `[Buntic Error]: Route parameter "${token}" in loader "${loaderPath}" cannot be an empty string.`
       );
     }
 
-    if (/[\/\\?#\0]/.test(strVal)) {
+    if (isCatchAll) {
+      if (/[\\?#\0]/.test(strVal) || strVal.split("/").some((seg) => seg === "..")) {
+        throw new Error(
+          `[Buntic Error]: Catch-all route parameter "${token}" with value "${strVal}" in "${loaderPath}" contains invalid characters or path traversal.`
+        );
+      }
+    } else if (/[\/\\?#\0]/.test(strVal)) {
       throw new Error(
         `[Buntic Error]: Route parameter "${token}" with value "${strVal}" in "${loaderPath}" contains invalid characters (/ \\ ? #).`
       );
@@ -255,6 +281,7 @@ export function buildCleanUrl(
     }
   } else {
     for (const [key, val] of Object.entries(params)) {
+      pathStr = pathStr.replaceAll(`[...${key}]`, val);
       pathStr = pathStr.replaceAll(`[${key}]`, val);
     }
   }
@@ -506,7 +533,7 @@ async function resolveDynamicRoutes(options: {
       );
     }
 
-    const cleanParams = validateRouteParams(tokens, item.params, relLoader);
+    const cleanParams = validateRouteParams(tokens, item.params, relLoader, relPattern);
     const { urlPath, relOutputPath } = buildCleanUrl(relPattern, cleanParams, {
       format: config.build?.format,
       trailingSlash: config.build?.trailingSlash,
@@ -532,8 +559,148 @@ async function resolveDynamicRoutes(options: {
   return resolved;
 }
 
+async function normalizeEndpointResponse(
+  rawResult: unknown,
+  outputRelPath: string
+): Promise<{ body: string | Uint8Array; contentType: string }> {
+  const defaultMime = getMimeType(outputRelPath);
+
+  if (rawResult instanceof Response) {
+    const contentType = rawResult.headers.get("content-type") || defaultMime;
+    const buf = await rawResult.arrayBuffer();
+    return { body: new Uint8Array(buf), contentType };
+  }
+  if (rawResult instanceof Uint8Array) {
+    return { body: rawResult, contentType: defaultMime };
+  }
+  if (rawResult instanceof ArrayBuffer) {
+    return { body: new Uint8Array(rawResult), contentType: defaultMime };
+  }
+  if (typeof rawResult === "string") {
+    return { body: rawResult, contentType: defaultMime };
+  }
+  if (rawResult !== undefined && rawResult !== null && typeof rawResult === "object") {
+    return {
+      body: JSON.stringify(rawResult),
+      contentType: outputRelPath.endsWith(".json")
+        ? "application/json; charset=utf-8"
+        : defaultMime,
+    };
+  }
+  return { body: "", contentType: defaultMime };
+}
+
+async function resolveEndpointRoutes(options: {
+  config: ResolvedConfig;
+  endpointPath: string;
+  relPattern: string;
+  globalData: Record<string, unknown>;
+  cacheBust?: boolean;
+  urlRegistry: Map<string, string>;
+}): Promise<PageRouteInfo[]> {
+  const { config, endpointPath, relPattern, globalData, cacheBust, urlRegistry } = options;
+  const relEndpoint = relative(config.root, endpointPath);
+  const importPath = cacheBust ? `${endpointPath}?t=${Date.now()}` : endpointPath;
+  const mod = (await import(importPath)) as Record<string, unknown>;
+
+  const handler = (mod.GET ?? mod.default) as ((ctx: any) => unknown) | undefined;
+  if (typeof handler !== "function") {
+    throw new Error(
+      `[Buntic Error]: Endpoint "${relEndpoint}" must export a "GET" or "default" function.`
+    );
+  }
+
+  const isDynamic = isDynamicPattern(relPattern);
+  const tokens = extractRouteTokens(relPattern);
+  const targetPattern = relPattern.split(sep).join("/").replace(/\.(ts|js|mjs)$/i, "");
+
+  if (!isDynamic) {
+    const urlPath = formatRouteUrl(targetPattern, { base: config.base, trailingSlash: "never" });
+    registerRouteOrThrow(urlRegistry, urlPath, relPattern);
+    const rawResult = await handler({
+      data: globalData,
+      env: (globalData.env as Record<string, string>) || {},
+      site: globalData.site,
+      config: globalData.config,
+      params: {},
+      props: {},
+    });
+    const { body, contentType } = await normalizeEndpointResponse(rawResult, targetPattern);
+    return [
+      {
+        patternRelativePath: relPattern,
+        templateFilePath: endpointPath,
+        urlPath,
+        outputFilePath: join(config.outDir, targetPattern),
+        params: {},
+        props: {},
+        isDynamic: false,
+        isEndpoint: true,
+        endpointBody: body,
+        endpointContentType: contentType,
+      },
+    ];
+  }
+
+  const getStaticPaths = mod.getStaticPaths as ((ctx: any) => unknown) | undefined;
+  if (typeof getStaticPaths !== "function") {
+    throw new Error(
+      `[Buntic Error]: Dynamic endpoint "${relEndpoint}" must export "getStaticPaths".`
+    );
+  }
+
+  const pathsResult = await getStaticPaths({
+    data: globalData,
+    env: (globalData.env as Record<string, string>) || {},
+    site: globalData.site,
+    config: globalData.config,
+  });
+
+  if (!Array.isArray(pathsResult)) {
+    throw new Error(
+      `[Buntic Error]: getStaticPaths in "${relEndpoint}" must return an Array.`
+    );
+  }
+
+  const resolved: PageRouteInfo[] = [];
+  for (const item of pathsResult as StaticPathResult[]) {
+    const cleanParams = validateRouteParams(tokens, item.params, relEndpoint, relPattern);
+    let outRel = targetPattern;
+    for (const [k, v] of Object.entries(cleanParams)) {
+      outRel = outRel.replaceAll(`[...${k}]`, v).replaceAll(`[${k}]`, v);
+    }
+    outRel = outRel.replace(/^\/+/, "");
+    const urlPath = formatRouteUrl(outRel, { base: config.base, trailingSlash: "never" });
+    registerRouteOrThrow(urlRegistry, urlPath, `${relEndpoint} (${JSON.stringify(cleanParams)})`);
+
+    const rawResult = await handler({
+      data: globalData,
+      env: (globalData.env as Record<string, string>) || {},
+      site: globalData.site,
+      config: globalData.config,
+      params: cleanParams,
+      props: item.props || {},
+    });
+    const { body, contentType } = await normalizeEndpointResponse(rawResult, outRel);
+    resolved.push({
+      patternRelativePath: relPattern,
+      templateFilePath: endpointPath,
+      urlPath,
+      outputFilePath: join(config.outDir, outRel),
+      params: cleanParams,
+      props: item.props || {},
+      isDynamic: true,
+      isEndpoint: true,
+      endpointBody: body,
+      endpointContentType: contentType,
+    });
+  }
+
+  return resolved;
+}
+
 /**
- * Resolves all routes (static and dynamic) in a Buntic project.
+ * Resolves all routes (static, dynamic, and non-HTML endpoints) in a Buntic project.
  * Enforces co-located loaders, executes them, validates parameters, and prevents URL collisions.
  */
 export async function resolveAllRoutes(
@@ -541,17 +708,33 @@ export async function resolveAllRoutes(
   globalData: Record<string, unknown>,
   options?: { cacheBust?: boolean; includeDrafts?: boolean }
 ): Promise<PageRouteInfo[]> {
-  const htmlFiles = walkFiles(config.pagesDir, {
+  const pageFiles = walkFiles(config.pagesDir, {
     ignoreDotfiles: true,
-    filter: (_abs, entry) => entry.endsWith(".html") || entry.endsWith(".md"),
+    filter: (_abs, entry) =>
+      entry.endsWith(".html") || entry.endsWith(".md") || isEndpointFile(entry),
   });
   const routes: PageRouteInfo[] = [];
   const urlRegistry = new Map<string, string>();
   const includeDrafts =
     options?.includeDrafts ?? Boolean((globalThis as Record<string, unknown>).__BUNTIC_DEV_MODE__);
 
-  for (const templatePath of htmlFiles) {
+  for (const templatePath of pageFiles) {
     const relPattern = relative(config.pagesDir, templatePath);
+
+    if (isEndpointFile(relPattern)) {
+      routes.push(
+        ...(await resolveEndpointRoutes({
+          config,
+          endpointPath: templatePath,
+          relPattern,
+          globalData,
+          cacheBust: options?.cacheBust,
+          urlRegistry,
+        }))
+      );
+      continue;
+    }
+
     const isDynamic = isDynamicPattern(relPattern);
     const tokens = extractRouteTokens(relPattern);
     const loaderPath = findCoLocatedLoader(templatePath);

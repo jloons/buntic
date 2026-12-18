@@ -10,6 +10,7 @@ import { TemplateEngine } from "../template/engine.ts";
 import { isIgnoredPath } from "../template/vfs.ts";
 import { logWarn } from "../utils/logger.ts";
 import {
+  getMimeType,
   renderDevPage,
   renderErrorResponse,
   renderNotFoundResponse,
@@ -187,6 +188,17 @@ export function startDevServer(config: ResolvedConfig): DevServerInstance {
         });
 
         if (matchedRoute) {
+          if (matchedRoute.isEndpoint) {
+            const body = matchedRoute.endpointBody ?? "";
+            const bodyInit = body instanceof Uint8Array ? new Uint8Array(body) : body;
+            return new Response(bodyInit, {
+              headers: {
+                "Content-Type":
+                  matchedRoute.endpointContentType || getMimeType(matchedRoute.outputFilePath),
+                "Cache-Control": "no-store, no-cache, must-revalidate",
+              },
+            });
+          }
           return await renderDevPage({
             templatePath: matchedRoute.templateFilePath,
             urlPath: matchedRoute.urlPath,
@@ -240,7 +252,7 @@ export function startDevServer(config: ResolvedConfig): DevServerInstance {
 
   return {
     server,
-    port: config.port,
+    port: server.port ?? config.port,
     stop: () => {
       (globalThis as Record<string, unknown>).__BUNTIC_DEV_MODE__ = false;
       watcher.close();

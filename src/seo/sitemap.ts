@@ -5,6 +5,9 @@ import { escapeXml } from "../utils/html.ts";
 import { logWarn } from "../utils/logger.ts";
 
 function isExcludedFromSitemap(route: PageRouteInfo): boolean {
+  if (route.isEndpoint) {
+    return true;
+  }
   const cleanUrl = route.urlPath.replace(/\/+$/, "");
   if (cleanUrl === "/404" || cleanUrl.endsWith("/404") || route.patternRelativePath === "404.html") {
     return true;

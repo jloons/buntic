@@ -199,4 +199,10 @@ export interface PageRouteInfo {
   seo?: PageSeo;
   /** Feed item metadata for this route */
   feed?: FeedItem;
+  /** Whether this route is a non-HTML endpoint (e.g. pages/search.json.ts) */
+  isEndpoint?: boolean;
+  /** Content-Type for non-HTML endpoint responses */
+  endpointContentType?: string;
+  /** Rendered body for non-HTML endpoint routes */
+  endpointBody?: string | Uint8Array;
 }

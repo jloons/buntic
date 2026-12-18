@@ -81,20 +81,30 @@ export class Builder {
     const stagingDir = join(this.config.root, ".buntic-staging");
     this.prepareEmptyDir(stagingDir);
 
+    const htmlRoutes = routes.filter((r) => !r.isEndpoint);
+    const endpointRoutes = routes.filter((r) => r.isEndpoint);
+
     try {
-      const stagedEntrypoints = await this.stagePages(routes, stagingDir);
-      const { outputFiles, emptyChunkNames } = await this.bundleStagedPages(
-        stagedEntrypoints,
-        stagingDir
-      );
-      await this.postProcessHtmlPages(routes, emptyChunkNames);
+      let outputFiles: string[] = [];
+      if (htmlRoutes.length > 0) {
+        const stagedEntrypoints = await this.stagePages(htmlRoutes, stagingDir);
+        const bundled = await this.bundleStagedPages(stagedEntrypoints, stagingDir);
+        outputFiles = bundled.outputFiles;
+        await this.postProcessHtmlPages(htmlRoutes, bundled.emptyChunkNames);
+      }
+
+      for (const endpoint of endpointRoutes) {
+        mkdirSync(dirname(endpoint.outputFilePath), { recursive: true });
+        await Bun.write(endpoint.outputFilePath, endpoint.endpointBody ?? "");
+        outputFiles.push(endpoint.outputFilePath);
+      }
 
       if (existsSync(this.config.publicDir)) {
         cpSync(this.config.publicDir, this.config.outDir, { recursive: true });
       }
 
       await this.emitProcessedAssets();
-      await this.emitSeoArtifacts(routes);
+      await this.emitSeoArtifacts(htmlRoutes);
       this.warnUnusedWebComponents();
 
       return {
